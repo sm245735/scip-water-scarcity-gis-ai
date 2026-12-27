@@ -101,3 +101,8 @@ src/logs/
 *.log
 # 編輯器設定
 .vscode/
+
+# === Web service safe git rules ===
+!.env.web.example
+data/dashboard/*.png
+data/dashboard/playwright_*.json

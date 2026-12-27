@@ -1,0 +1,106 @@
+name: thesis-web
+
+services:
+  web:
+    build:
+      context: .
+      dockerfile: docker/web.Dockerfile
+      args:
+        INSTALL_TF: ${INSTALL_TF:-false}
+    image: thesis-water-web:latest
+    container_name: thesis-water-web
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      PGHOST: ${PGHOST:-db}
+      PGPORT: ${PGPORT:-5432}
+      PGDATABASE: ${PGDATABASE:-thesis_recovery}
+      PGUSER: ${PGUSER:-thesis}
+      PGPASSWORD: ${RECOVERY_DB_PASSWORD:?請提供 .env.recovery 內的資料庫密碼}
+      PGTZ: Asia/Taipei
+      TZ: Asia/Taipei
+      WEB_BIND_HOST: "0.0.0.0"
+      WEB_PORT: "8000"
+      AUTH_REQUIRED: "true"
+      ADMIN_INIT_USER: ${ADMIN_INIT_USER:-admin}
+      ADMIN_INIT_PASSWORD: ${ADMIN_INIT_PASSWORD:-}
+      ADMIN_INIT_MUST_CHANGE_PASSWORD: ${ADMIN_INIT_MUST_CHANGE_PASSWORD:-false}
+      PUBLIC_HOSTS: ${PUBLIC_HOSTS:-localhost,127.0.0.1}
+      COOKIE_SECURE: ${COOKIE_SECURE:-auto}
+      ALLOW_TRYCLOUDFLARE: ${ALLOW_TRYCLOUDFLARE:-false}
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      # 保護區一律以 :ro 唯讀掛載（作業系統層級防止誤改）
+      - ./data/recovery/20260920:/app/data/recovery/20260920:ro
+      - ./data/research/recovery_baselines_v2:/app/data/research/recovery_baselines_v2:ro
+      - ./data/research/recovery_lstm_v2:/app/data/research/recovery_lstm_v2:ro
+      - ./data/research/v3_20261227:/app/data/research/v3_20261227:ro
+      - ./data/gis_phase0:/app/data/gis_phase0:ro
+      - ./data/dashboard/vendor:/app/data/dashboard/vendor:ro
+      # 可寫入之維運與手動實驗輸出目錄
+      - ./data/dashboard:/app/data/dashboard
+      - ./data/automation:/app/data/automation
+      - ./data/research/manual_runs:/app/data/research/manual_runs
+    networks:
+      - db_net
+      - web_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; r=urllib.request.urlopen('http://127.0.0.1:8000/api/health',timeout=3); sys.exit(0 if r.status==200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  nginx:
+    image: nginx:alpine
+    container_name: thesis-water-nginx
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${WEB_BIND_IP:-127.0.0.1}:${WEB_PORT:-8780}:80"
+    volumes:
+      - ./docker/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      web:
+        condition: service_healthy
+    networks:
+      - web_net
+
+  # 模式 A：Cloudflare Quick Tunnel（免帳號／免網域，臨時公網 HTTPS；預設不啟動）
+  tunnel-quick:
+    image: cloudflare/cloudflared:latest
+    container_name: thesis-water-tunnel-quick
+    profiles: ["tunnel-quick"]
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    command: ["tunnel", "--no-autoupdate", "--url", "http://nginx:80"]
+    depends_on:
+      - nginx
+    networks:
+      - web_net
+
+  # 模式 B：Cloudflare Named Tunnel（固定專屬網域，需於 .env.web 填入 CLOUDFLARE_TUNNEL_TOKEN）
+  tunnel-named:
+    image: cloudflare/cloudflared:latest
+    container_name: thesis-water-tunnel-named
+    profiles: ["tunnel-named"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    command: ["tunnel", "--no-autoupdate", "run"]
+    depends_on:
+      - nginx
+    networks:
+      - web_net
+
+networks:
+  db_net:
+    external: true
+    name: thesis-recovery_default
+  web_net:
+    driver: bridge

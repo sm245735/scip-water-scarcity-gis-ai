@@ -1,0 +1,2 @@
+# Supplemental to requirements-research.txt; used only to archive/extract official PDFs.
+pypdf==6.1.1
