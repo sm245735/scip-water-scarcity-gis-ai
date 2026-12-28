@@ -635,6 +635,29 @@ class TestDashboardContract(unittest.TestCase):
         cls.source = BUILD_MAP_PY.read_text(encoding="utf-8") if BUILD_MAP_PY.exists() else ""
         cls.branches, cls.fallback = _js_light_of_table(cls.source)
 
+    def test_park_risk_labels(self):
+        self.assertIn(".map-lbl-park-score", self.source)
+        self.assertIn(".map-lbl-park.sim-park-lbl", self.source)
+        self.assertRegex(
+            self.source,
+            r"#map\.map-overview-zoom \.map-lbl-park\.lbl-park-southern\s*\{\s*"
+            r"transform: translate\(calc\(-100% - 6px\), 62%\) !important;",
+        )
+        labels = self.source.split("const labelsParks = [];")[1].split("labelsParks.push(mk)")[0]
+        self.assertIn("const seenParkIds = new Set()", labels)
+        self.assertIn("if (!pid || seenParkIds.has(pid)) return;", labels)
+        self.assertIn("seenParkIds.add(pid)", labels)
+        self.assertIn("riskOf(parkById[pid]).score", labels)
+        self.assertIn("parkLabelIcon(pid, shortPark, col, liveScore, false)", labels)
+
+    def test_park_risk_simulation_and_restore(self):
+        sim = self.source.split("window.applySimToMap = function")[1].split("function syncSimToMap")[0]
+        restore, update = sim.split("const storage = Number(simState.storage)")
+        for branch, args in ((restore, "mk._park_color, mk._live_score, false"),
+                             (update, "color, score, true")):
+            body = branch.split("eachLayerOf(layers.labelsParks, mk => {")[1].split("});")[0]
+            self.assertIn(f"mk.setIcon(parkLabelIcon(mk._park_id, mk._short, {args}))", body)
+
     def test_build_map_prototype_exists(self):
         self.assertTrue(BUILD_MAP_PY.exists(), f"找不到 {BUILD_MAP_PY}")
 

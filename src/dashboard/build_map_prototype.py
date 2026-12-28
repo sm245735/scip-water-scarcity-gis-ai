@@ -1516,18 +1516,38 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .map-lbl-wrap { pointer-events: none; }
   .map-lbl-wrap > span { position: absolute; white-space: nowrap; }
   .map-lbl-park {
-    left: 8px; top: -12px;
-    display: inline-block;
-    background: rgba(255,255,255,.92);
+    left: 0; top: -12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transform: translate(calc(-100% - 6px), -50%);
+    background: rgba(255,255,255,.95);
     border: 1.5px solid #8b1e2d;
     color: #8b1e2d;
     border-radius: 999px;
-    padding: 1px 9px;
+    padding: 1px 8px 1px 2px;
     font-size: 12px;
     font-weight: 700;
     line-height: 1.55;
     pointer-events: none;
     box-shadow: 0 1px 4px rgba(0,0,0,.16);
+  }
+  .map-lbl-park-score {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    padding: 0 6px;
+    font-size: 10.5px;
+    font-weight: 800;
+    line-height: 1.55;
+    font-variant-numeric: tabular-nums;
+  }
+  .map-lbl-park-name { font-weight: 700; white-space: nowrap; }
+  .map-lbl-park.sim-park-lbl {
+    background: #fff5f5;
+    border-color: #b42318 !important;
+    box-shadow: 0 1px 6px rgba(180,35,24,.28);
   }
   .map-lbl-res {
     left: 10px; top: -9px;
@@ -1559,7 +1579,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   #map.map-overview-zoom .map-lbl-res.lbl-res-30501 { transform: translate(-108%, -30%); }
   #map.map-overview-zoom .map-lbl-res.lbl-res-30503 { transform: translate(12%, 25%); }
   /* 總覽模式下 南科 園區標籤下移，避開 烏山頭 水庫標籤（維持零重疊；非總覽視圖維持預設偏移） */
-  #map.map-overview-zoom .map-lbl-park.lbl-park-southern { transform: translate(-108%, 62%) !important; }
+  #map.map-overview-zoom .map-lbl-park.lbl-park-southern { transform: translate(calc(-100% - 6px), 62%) !important; }
   .map-lbl-stn {
     left: 8px; top: -8px;
     display: inline-block;
@@ -1680,7 +1700,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             <label><input type="checkbox" id="lyr-stations" checked /> CWA 測站（<span class="legend-dot" style="background:#1d5b9b;"></span>氣象／農業 <span class="legend-dot" style="background:#1b7a4f;"></span>雨量）</label>
 
             <div class="layer-sub-title">地圖標籤（Label）</div>
-            <label><input type="checkbox" id="lyr-lbl-parks" checked /> 顯示科學園區標籤</label>
+            <label><input type="checkbox" id="lyr-lbl-parks" checked /> 科學園區名稱與風險分數</label>
             <label><input type="checkbox" id="lyr-lbl-res" checked /> 顯示水庫名稱與蓄水率標籤</label>
             <label><input type="checkbox" id="lyr-lbl-stations" /> 顯示 CWA 測站名稱（預設關閉防擁擠）</label>
 
@@ -3768,6 +3788,16 @@ function resLabelIcon(text, sim, code) {
   });
 }
 
+function parkLabelIcon(pid, shortPark, borderCol, score, isSim) {
+  const safeScore = Math.min(25, Math.max(1, Math.round(Number(score) || 1)));
+  const light = lightOf(safeScore);
+  const scoreInk = safeScore >= 10 && safeScore < 15 ? '#111827' : '#fff';
+  const html = `<span class="map-lbl-park lbl-park-${escHtml(pid)}${isSim ? ' sim-park-lbl' : ''}" style="border-color:${escHtml(borderCol)};color:${escHtml(borderCol)};">` +
+    `<span class="map-lbl-park-score" style="background:${light.color};color:${scoreInk};">${safeScore}/25</span>` +
+    `<span class="map-lbl-park-name">${escHtml(shortPark)}</span></span>`;
+  return L.divIcon({ className: 'map-lbl-wrap', html, iconSize: [0, 0], iconAnchor: [0, 0] });
+}
+
 if (hasLeaflet) {
   map = L.map('map', { zoomControl: true }).setView([23.75, 120.75], 8);
 
@@ -3969,10 +3999,15 @@ if (hasLeaflet) {
 
   // ===== 批次 4：三組獨立地圖標籤圖層（Label） =====
   const labelsParks = [];
+  const parkById = Object.create(null);
+  D.config.parks.forEach(park => { parkById[park.park_id] = park; });
+  const seenParkIds = new Set();
   (D.science_parks.features || []).forEach(f => {
     const p = f.properties || {};
     const pid = p.park_id;
-    if (!pid) return;
+    if (!pid || seenParkIds.has(pid)) return;
+    seenParkIds.add(pid);
+    const liveScore = parkById[pid] ? riskOf(parkById[pid]).score : 1;
     let pos = null;
     const a = anchors[pid];
     if (a && a.length === 2) pos = [Number(a[0]), Number(a[1])];
@@ -3983,15 +4018,14 @@ if (hasLeaflet) {
     const col = PARK_COLORS[pid] || '#8b1e2d';
     const shortPark = { hsinchu: '竹科', central: '中科', southern: '南科' }[pid] || (p.name || '');
     const mk = L.marker(pos, {
-      icon: L.divIcon({
-        className: 'map-lbl-wrap',
-        html: `<span class="map-lbl-park lbl-park-${pid}" style="border-color:${col};color:${col};transform:translate(-108%,-50%);display:inline-block;">${escHtml(shortPark)}</span>`,
-        iconSize: [0, 0],
-        iconAnchor: [0, 0],
-      }),
+      icon: parkLabelIcon(pid, shortPark, col, liveScore, false),
       interactive: false, keyboard: false, zIndexOffset: 500,
     });
     mk._park_id = pid;
+    mk._short = shortPark;
+    mk._park_color = col;
+    mk._live_score = liveScore;
+    mk._sim = false;
     labelsParks.push(mk);
   });
   layers.labelsParks = L.layerGroup(labelsParks).addTo(map);
@@ -4092,6 +4126,11 @@ window.applySimToMap = function (simState) {
     eachLayerOf(layers.links, l => { if (l._origStyle) l.setStyle(l._origStyle); });
     eachLayerOf(layers.resPolys, l => { if (l._origStyle) l.setStyle(l._origStyle); });
     eachLayerOf(layers.resPoints, l => { if (l._origStyle) l.setStyle(l._origStyle); });
+    eachLayerOf(layers.labelsParks, mk => {
+      if (!mk._sim) return;
+      mk._sim = false;
+      mk.setIcon(parkLabelIcon(mk._park_id, mk._short, mk._park_color, mk._live_score, false));
+    });
     eachLayerOf(layers.labelsRes, mk => {
       if (!mk._sim) return;
       mk._sim = false;
@@ -4114,6 +4153,10 @@ window.applySimToMap = function (simState) {
   eachLayerOf(layers.links, l => l.setStyle({ color, weight: 3, opacity: 0.95 }));
   eachLayerOf(layers.resPolys, l => l.setStyle({ color, weight: 2.5, fillOpacity: 0.55 }));
   eachLayerOf(layers.resPoints, l => l.setStyle({ fillColor: color, color: '#fff', weight: 2, fillOpacity: 0.95 }));
+  eachLayerOf(layers.labelsParks, mk => {
+    mk._sim = true;
+    mk.setIcon(parkLabelIcon(mk._park_id, mk._short, color, score, true));
+  });
   eachLayerOf(layers.labelsRes, mk => {
     mk._sim = true;
     mk.setIcon(resLabelIcon(`${mk._short || ''} ${Math.round(storage)}% 模`, true, mk._code));
