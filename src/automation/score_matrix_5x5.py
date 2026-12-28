@@ -23,6 +23,7 @@ import datetime as dt
 import hashlib
 import json
 import math
+import os
 import random
 import re
 import shutil
@@ -371,13 +372,29 @@ def sql_lit(val: Any) -> str:
 
 
 def run_psql(sql: str, timeout: int = 120) -> str:
-    """以 docker exec psql 執行 SQL（僅標準函式庫）。"""
-    proc = subprocess.run(
-        [
+    """以 psql 執行 SQL（僅標準函式庫；雙模式）。
+
+    - ``PGHOST`` 有值 → 容器內（``db_net``）直接呼叫原生 ``psql``；
+      密碼僅由 ``PGPASSWORD`` 環境變數帶入（絕不出現在命令列參數）。
+    - ``PGHOST`` 為空 → Windows 主機，沿用 ``docker exec -i ... psql``。
+    """
+    pg_host = os.environ.get("PGHOST", "").strip()
+    if pg_host:
+        cmd = [
+            "psql", "-h", pg_host,
+            "-p", os.environ.get("PGPORT", "5432"),
+            "-U", os.environ.get("PGUSER", "thesis"),
+            "-d", os.environ.get("PGDATABASE", "thesis_recovery"),
+            "-v", "ON_ERROR_STOP=1", "-t", "-A",
+        ]
+    else:
+        cmd = [
             "docker", "exec", "-i", CONTAINER,
             "psql", "-U", "thesis", "-d", "thesis_recovery",
             "-v", "ON_ERROR_STOP=1", "-t", "-A",
-        ],
+        ]
+    proc = subprocess.run(
+        cmd,
         input=sql,
         text=True,
         encoding="utf-8",

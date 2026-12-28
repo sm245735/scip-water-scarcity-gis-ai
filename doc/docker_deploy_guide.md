@@ -98,9 +98,25 @@ docker exec -it thesis-water-web sh
 docker restart thesis-water-web
 ```
 
+### 2.5 Docker 每日排程
+
+`thesis-water-scheduler` 會在 `web` 通過健康檢查後啟動。預設每天台北時間 22:30 抓取寶二水庫資料、NOAA ONI 與新聞，計算 I1–I5 評分，並更新 5×5 風險矩陣與儀表板。
+
+若要改為每天 21:00 執行，請在 `.env.web` 設定 `SCHEDULER_TIME=21:00`（24 小時制）。`SCHEDULER_ENABLED=true` 啟用每日排程，`SCHEDULER_RUN_ON_START=false` 表示容器啟動時不立即執行。修改後請在專案根目錄執行下列第一行套用設定。
+
+```powershell
+docker compose --env-file .env.recovery --env-file .env.web -f compose.web.yaml up -d scheduler
+
+# 即時查看排程日誌（按 Ctrl+C 結束追蹤）
+docker logs -f thesis-water-scheduler
+
+# 手動立即執行一次
+docker exec thesis-water-scheduler python -u src/automation/docker_scheduler.py --run-now
+```
+
 ---
 
-## 3. 三種角色權限（RBAC）
+## 3. 兩級角色權限（RBAC）
 
 系統採兩級角色權限模型，登入後依角色決定可見的功能選單與可用操作。
 

@@ -1363,10 +1363,14 @@ class JobManager:
                 steps.append(([sys.executable, str(BUILD_MAP_PY)], REPO_ROOT))
         elif action == "crawl_news":
             steps.append(([sys.executable, str(FETCH_NEWS_PY), "--live"], REPO_ROOT))
+            steps.append(([sys.executable, str(SCORE_MATRIX_PY), "--sync-bulletin-impacts"], REPO_ROOT))
         elif action == "run_qc_gates":
             steps.append(([sys.executable, str(QC_GATES_PY), "--run-all"], REPO_ROOT))
         elif action == "score_matrix_5x5":
-            steps.append(([sys.executable, str(SCORE_MATRIX_PY), "--upsert-matrix"], REPO_ROOT))
+            steps.append((
+                [sys.executable, str(SCORE_MATRIX_PY), "--sync-bulletin-impacts", "--upsert-matrix"],
+                REPO_ROOT,
+            ))
         elif action == "rebuild_dashboards":
             steps.append(([sys.executable, str(BUILD_MAP_PY)], REPO_ROOT))
             steps.append(([sys.executable, str(BUILD_DASHBOARD_PY)], REPO_ROOT))
@@ -2872,6 +2876,37 @@ def _parse_user_id(raw: str) -> int | None:
 # ---------------------------------------------------------------------------
 
 
+def _read_scheduler_status() -> dict[str, Any]:
+    """唯讀排程狀態，僅公開儀表板所需欄位。"""
+    path = REPO_ROOT / "data" / "automation" / "scheduler_state.json"
+    unavailable = {"present": False, "alive": False}
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return unavailable
+    if not isinstance(state, dict):
+        return unavailable
+
+    try:
+        heartbeat = datetime.fromisoformat(str(state.get("heartbeat_at")).replace("Z", "+00:00"))
+        if heartbeat.tzinfo is None:
+            heartbeat = heartbeat.replace(tzinfo=TZ_TAIWAN)
+        age = (datetime.now(TZ_TAIWAN) - heartbeat).total_seconds()
+        alive = 0 <= age < 180
+    except ValueError:
+        alive = False
+    return {
+        "present": True,
+        "alive": alive,
+        "enabled": state.get("enabled") is True,
+        "schedule_time": state.get("schedule_time"),
+        "heartbeat_at": state.get("heartbeat_at"),
+        "next_run_at": state.get("next_run_at"),
+        "last_run_at": state.get("last_run_at"),
+        "last_status": state.get("last_status"),
+    }
+
+
 def run_status_payload() -> dict[str, Any]:
     """組出 /api/status 回應（DB 失敗時優雅降級）。
 
@@ -2888,6 +2923,7 @@ def run_status_payload() -> dict[str, Any]:
         "row_counts": counts,
         "news_rows": news_rows,
         "news_water_rows": news_water_rows,
+        "scheduler": _read_scheduler_status(),
         "recovery_flags": {name: _flag_status(name) for name in COMPLETED_FLAG_NAMES},
         "recovery_manifest": _check_manifest(),
         "manual_runs": _manual_runs_status(),

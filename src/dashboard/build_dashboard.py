@@ -2129,10 +2129,14 @@ def main() -> int:
     html_path = OUT_DIR / "thesis_dashboard.html"
     html_path.write_text(html, encoding="utf-8")
 
-    shutil.copy2(html_path, ROOT_COPY)
     print(f"OK summary: {summary_path} ({summary_path.stat().st_size} bytes)")
     print(f"OK dashboard: {html_path} ({html_path.stat().st_size} bytes)")
-    print(f"OK root copy: {ROOT_COPY} ({ROOT_COPY.stat().st_size} bytes)")
+    # 容器內 ROOT_COPY.parent 為 /（唯讀），僅於宿主可寫目錄複製根目錄副本
+    if ROOT_COPY.parent != Path("/") and os.access(ROOT_COPY.parent, os.W_OK):
+        shutil.copy2(html_path, ROOT_COPY)
+        print(f"OK root copy: {ROOT_COPY} ({ROOT_COPY.stat().st_size} bytes)")
+    else:
+        print(f"SKIP root copy: {ROOT_COPY.parent} 不可寫（容器模式）")
     print(f"DB connected: {payload['environment']['docker_db']}")
     print(f"Chart.js inlined from local vendor: {chart_inlined} (external CDN requests: 0)")
     return 0

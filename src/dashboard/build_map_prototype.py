@@ -2011,6 +2011,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           <div class="kpi-card"><div class="kpi-label">CODiS 氣象列數<button type="button" class="info-tip" data-tip="CODiS 氣象列數＝中央氣象署 CODiS 觀測資料筆數，為模型的氣象輸入來源。" aria-label="說明">i</button></div><div class="kpi-value" data-kpi="codis_rows">—</div></div>
           <div class="kpi-card"><div class="kpi-label">新聞通報數</div><div class="kpi-value" data-kpi="news_rows">—</div><div class="kpi-sub" data-kpi-sub="news_rows"></div></div>
           <div class="kpi-card"><div class="kpi-label">風險矩陣列數</div><div class="kpi-value" data-kpi="matrix_rows">—</div></div>
+          <div class="kpi-card"><div class="kpi-label">每晚自動排程</div><div class="kpi-value" data-kpi="scheduler">—</div><div class="kpi-sub" id="kpi-scheduler-sub"></div></div>
         </div>
 
         <div class="ops-grid">
@@ -4615,6 +4616,21 @@ function renderOpsStatus(statusObj) {
   const nwr = newsWaterRowsOf(s);
   kpiSubSet('news_rows', (nwr === null) ? '' : ('水情相關 ' + fmtCount(nwr) + ' 筆'));
   kpiSet('matrix_rows', fmtCount(rc['risk.matrix_5x5_daily']));
+  const scheduler = s.scheduler || {};
+  const sub = adminById('kpi-scheduler-sub');
+  if (scheduler.present && scheduler.alive && scheduler.enabled) {
+    const fmtTime = fmtIsoTime(scheduler.next_run_at).slice(0, 16);
+    const lastStatusText = scheduler.last_status === 'success' ? '成功' :
+      scheduler.last_status === 'failed' ? '失敗' : '尚未執行';
+    kpiSet('scheduler', `🟢 運作中（每日 ${scheduler.schedule_time}）`);
+    if (sub) sub.textContent = `下次：${fmtTime}｜上次：${lastStatusText}`;
+  } else if (scheduler.present && scheduler.alive) {
+    kpiSet('scheduler', '⏸️ 已暫停');
+    if (sub) sub.textContent = 'SCHEDULER_ENABLED=false';
+  } else {
+    kpiSet('scheduler', '⚪ 未啟動');
+    if (sub) sub.textContent = '尚未偵測到 Docker 排程心跳';
+  }
   const log = adminById('ops-job-log');
   if (log && !log.textContent) {
     log.textContent = '狀態檢查完成。可於上方 KPI 卡檢視後台／資料庫狀態，並點選下方任一任務列檢視完整日誌。';
@@ -4633,6 +4649,9 @@ function renderOfflineOps() {
   kpiSet('codis_rows', fmtCount(totals.gate2_obs_date_mismatch));
   kpiSet('news_rows', fmtCount(totals.quarantine_records));
   kpiSet('matrix_rows', fmtCount(kappa.n_compared));
+  kpiSet('scheduler', '離線預覽');
+  const sub = adminById('kpi-scheduler-sub');
+  if (sub) sub.textContent = '';
   const log = adminById('ops-job-log');
   if (log) {
     log.textContent =
@@ -5958,11 +5977,14 @@ def main() -> int:
     html = html.replace("__MAP_DATA__", embedded)
     out_p = OUT_DIR / "taiwan_science_parks_map.html"
     out_p.write_text(html, encoding="utf-8")
-    shutil.copy2(out_p, ROOT_COPY)
-    shutil.copy2(out_p, ROOT_COPY_V2)
     print(f"OK map prototype: {out_p} ({out_p.stat().st_size} bytes)")
-    print(f"OK root copy: {ROOT_COPY} ({ROOT_COPY.stat().st_size} bytes)")
-    print(f"OK v2 root copy: {ROOT_COPY_V2} ({ROOT_COPY_V2.stat().st_size} bytes)")
+    # 容器內 ROOT_COPY.parent 為 /（唯讀），僅於宿主可寫目錄複製根目錄副本
+    for label, dst in (("root copy", ROOT_COPY), ("v2 root copy", ROOT_COPY_V2)):
+        if dst.parent != Path("/") and os.access(dst.parent, os.W_OK):
+            shutil.copy2(out_p, dst)
+            print(f"OK {label}: {dst} ({dst.stat().st_size} bytes)")
+        else:
+            print(f"SKIP {label}: {dst.parent} 不可寫（容器模式）")
     print(f"OK park_anchors: {park_anchors}")
     return 0
 

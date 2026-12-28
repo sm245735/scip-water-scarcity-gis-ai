@@ -1,7 +1,7 @@
 """M2 QC gates for the 8-reservoir water-scarcity thesis pipeline.
 
 Six *pure* gate functions plus a thin CLI that wires them to the PostgreSQL
-recovery database (via ``docker exec ... psql``) and to the CQD historical
+recovery database (via ``native or Docker psql``) and to the CQD historical
 reservoir archive.
 
 Pure gates (no I/O, no globals mutated):
@@ -14,7 +14,7 @@ Pure gates (no I/O, no globals mutated):
 
 Environment notes:
     * Windows / CPython 3.14, no psycopg2, no scikit-learn.
-    * All DB access goes through ``subprocess`` -> ``docker exec -i psql``.
+    * All DB access goes through ``subprocess`` -> ``native or Docker psql``.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ import hashlib
 import json
 import math
 import re
+import os
 import subprocess
 import sys
 from collections import Counter, defaultdict
@@ -697,7 +698,7 @@ def gate6_time_replay_test(
 
 
 # --------------------------------------------------------------------------
-# Reservoir registry + database access (subprocess -> docker exec psql)
+# Reservoir registry + database access (subprocess -> psql)
 # --------------------------------------------------------------------------
 
 
@@ -764,9 +765,19 @@ def _derive_effective_capacity(rows: Sequence[dict]) -> float | None:
 
 
 def _run_psql(sql: str, timeout: int = 300) -> str:
-    """Execute SQL through ``docker exec -i ... psql`` and return raw stdout."""
+    """Execute SQL through ``native or Docker psql`` and return raw stdout."""
+    host = os.environ.get("PGHOST", "").strip()
+    if host:
+        cmd = [
+            "psql", "-h", host, "-p", os.environ.get("PGPORT") or "5432",
+            "-U", os.environ.get("PGUSER") or "thesis",
+            "-d", os.environ.get("PGDATABASE") or "thesis_recovery",
+        ]
+        cmd.extend(["-v", "ON_ERROR_STOP=1", "-t", "-A"])
+    else:
+        cmd = PSQL_BASE
     proc = subprocess.run(
-        PSQL_BASE,
+        cmd,
         input=sql.encode("utf-8"),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

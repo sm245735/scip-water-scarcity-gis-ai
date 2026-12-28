@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -74,11 +75,16 @@ def num_lit(val) -> str:
 
 
 def run_psql(sql: str) -> str:
-    cmd = [
-        "docker", "exec", "-i", CONTAINER,
-        "psql", "-U", "thesis", "-d", "thesis_recovery",
-        "-v", "ON_ERROR_STOP=1", "-t", "-A",
-    ]
+    host = os.environ.get("PGHOST", "").strip()
+    if host:
+        cmd = [
+            "psql", "-h", host, "-p", os.environ.get("PGPORT") or "5432",
+            "-U", os.environ.get("PGUSER") or "thesis",
+            "-d", os.environ.get("PGDATABASE") or "thesis_recovery",
+        ]
+    else:
+        cmd = ["docker", "exec", "-i", CONTAINER, "psql", "-U", "thesis", "-d", "thesis_recovery"]
+    cmd.extend(["-v", "ON_ERROR_STOP=1", "-t", "-A"])
     proc = subprocess.run(
         cmd, input=sql, text=True, encoding="utf-8",
         capture_output=True, timeout=120, check=False,

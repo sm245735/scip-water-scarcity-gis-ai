@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -79,12 +80,27 @@ def sql_lit(val: str | None) -> str:
 
 
 def run_psql(sql: str, tuples_only: bool = True) -> str:
-    """執行 SQL 並回傳 stdout 文字；失敗時丟出 RuntimeError。"""
-    cmd = [
-        "docker", "exec", "-i", CONTAINER,
-        "psql", "-U", "thesis", "-d", "thesis_recovery",
-        "-v", "ON_ERROR_STOP=1",
-    ]
+    """執行 SQL 並回傳 stdout 文字；失敗時丟出 RuntimeError（雙模式）。
+
+    - ``PGHOST`` 有值 → 容器內（``db_net``）直接呼叫原生 ``psql``；
+      密碼僅由 ``PGPASSWORD`` 環境變數帶入（絕不出現在命令列參數）。
+    - ``PGHOST`` 為空 → Windows 主機，沿用 ``docker exec -i ... psql``。
+    """
+    pg_host = os.environ.get("PGHOST", "").strip()
+    if pg_host:
+        cmd = [
+            "psql", "-h", pg_host,
+            "-p", os.environ.get("PGPORT", "5432"),
+            "-U", os.environ.get("PGUSER", "thesis"),
+            "-d", os.environ.get("PGDATABASE", "thesis_recovery"),
+            "-v", "ON_ERROR_STOP=1",
+        ]
+    else:
+        cmd = [
+            "docker", "exec", "-i", CONTAINER,
+            "psql", "-U", "thesis", "-d", "thesis_recovery",
+            "-v", "ON_ERROR_STOP=1",
+        ]
     if tuples_only:
         cmd += ["-t", "-A"]
     proc = subprocess.run(

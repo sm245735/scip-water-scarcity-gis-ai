@@ -52,6 +52,47 @@ services:
       retries: 5
       start_period: 15s
 
+  # 每日背景常駐排程（每晚台北時間 22:30 自動抓寶二／NOAA ONI／新聞／I1-I5 評分／更新 5×5 矩陣與儀表板）
+  scheduler:
+    image: thesis-water-web:latest
+    container_name: thesis-water-scheduler
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    command: ["python", "-u", "src/automation/docker_scheduler.py"]
+    environment:
+      PGHOST: ${PGHOST:-db}
+      PGPORT: ${PGPORT:-5432}
+      PGDATABASE: ${PGDATABASE:-thesis_recovery}
+      PGUSER: ${PGUSER:-thesis}
+      PGPASSWORD: ${RECOVERY_DB_PASSWORD:?請提供 .env.recovery 內的資料庫密碼}
+      PGTZ: Asia/Taipei
+      TZ: Asia/Taipei
+      SCHEDULER_ENABLED: ${SCHEDULER_ENABLED:-true}
+      SCHEDULER_TIME: ${SCHEDULER_TIME:-22:30}
+      SCHEDULER_RUN_ON_START: ${SCHEDULER_RUN_ON_START:-false}
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ./data/recovery/20260920:/app/data/recovery/20260920:ro
+      - ./data/research/recovery_baselines_v2:/app/data/research/recovery_baselines_v2:ro
+      - ./data/research/recovery_lstm_v2:/app/data/research/recovery_lstm_v2:ro
+      - ./data/research/v3_20261227:/app/data/research/v3_20261227:ro
+      - ./data/gis_phase0:/app/data/gis_phase0:ro
+      - ./data/dashboard/vendor:/app/data/dashboard/vendor:ro
+      - ./data/dashboard:/app/data/dashboard
+      - ./data/automation:/app/data/automation
+      - ./data/research/manual_runs:/app/data/research/manual_runs
+    depends_on:
+      web:
+        condition: service_healthy
+    networks: [db_net]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import datetime,json,sys; from pathlib import Path; p=Path('/app/data/automation/scheduler_state.json'); sys.exit(1) if not p.exists() else None; d=json.loads(p.read_text(encoding='utf-8')); hb=datetime.datetime.fromisoformat(d['heartbeat_at']); age=(datetime.datetime.now(hb.tzinfo)-hb).total_seconds(); sys.exit(0 if age < 180 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+
   nginx:
     image: nginx:alpine
     container_name: thesis-water-nginx

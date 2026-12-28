@@ -30,6 +30,7 @@ RUN pip install --no-cache-dir --upgrade pip \
       "joblib>=1.3" \
       "shapely>=2.0" \
       "psycopg2-binary>=2.9" \
+      "requests>=2.31" \
     && if [ "$INSTALL_TF" = "true" ]; then pip install --no-cache-dir "tensorflow-cpu>=2.11,<2.16"; fi
 
 # 建立非 root 執行身分（最低權限原則）

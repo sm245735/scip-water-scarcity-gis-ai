@@ -1,17 +1,26 @@
 # -*- coding: utf-8 -*-
 """
-每日自動化水情更新與基準風險算分管線（Milestone 1 原型）。
-流程：
-  1. fetch_bao2_wra.py   → 抓取最新寶二水庫日報（automation.bao2_reservoir_daily）
-  2. fetch_noaa_oni.py   → 更新 NOAA ONI 季指數（automation.noaa_oni_monthly）
-  3. 計算基準風險分數     → 寫入 risk.daily_scores（llm_text_risk 暫為 NULL，待 M2 接入 MiniMax 批次評分）
-  4. build_dashboard.py  → 刷新互動式視覺化儀表板
+每日自動化水情更新與 M1–M3 完整管線（Docker / cron 皆可呼叫）。
+
+步驟（依序執行，單一來源失敗不會中斷整條管線）：
+  1. fetch_bao2_wra.py      → 抓取最新寶二水庫日報（automation.bao2_reservoir_daily）
+  2. fetch_noaa_oni.py      → 更新 NOAA ONI 季指數（automation.noaa_oni_monthly）
+  3. fetch_news_bulletins.py --live → 抓取公開新聞／氣象展望（automation.news_bulletins）
+  4. score_matrix_5x5.py --sync-bulletin-impacts --upsert-matrix → M2 5×5 矩陣（M1–M3 連動）
+  5. compute_baseline_risk_scores()   → 寫入 risk.daily_scores
+  6. build_map_prototype.py / build_dashboard.py → 刷新互動式視覺化
+
+資料庫連線模式（雙軌）：
+  - 設定 PGHOST 環境變數 → 使用本機 psql（沿用 PGPASSWORD 環境變數，不落盤、不印出）
+  - 未設定 PGHOST        → 使用 docker exec -i thesis-recovery-db-1 psql
 """
 from __future__ import annotations
 
 import argparse
 import datetime as dt
 import json
+import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -19,25 +28,74 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 DASHBOARD_SCRIPT = REPO_ROOT / "src" / "dashboard" / "build_dashboard.py"
+MAP_SCRIPT = REPO_ROOT / "src" / "dashboard" / "build_map_prototype.py"
 CONTAINER = "thesis-recovery-db-1"
+
+DEFAULT_PG_PORT = "5432"
+DEFAULT_PG_USER = "thesis"
+DEFAULT_PG_DB = "thesis_recovery"
+
+STEP_TIMEOUT_SEC = 900
+PSQL_TIMEOUT_SEC = 60
+OUTPUT_TAIL_CHARS = 400
+
+FETCH_STEPS = ("fetch_bao2_wra", "fetch_noaa_oni", "fetch_news_bulletins")
+
+_SECRET_RE = re.compile(r"(password\s*[=:]\s*)(\S+)", re.IGNORECASE)
+
+
+def _redact(text: str | None) -> str:
+    """遮蔽輸出中可能出現的密碼字樣，避免寫入 log / stdout。"""
+    if not text:
+        return ""
+    return _SECRET_RE.sub(r"\1***", str(text))
+
+
+# ---------------------------------------------------------------------------
+# psql 雙軌
+# ---------------------------------------------------------------------------
+def pg_config(env: dict | None = None) -> dict:
+    env = os.environ if env is None else env
+    return {
+        "host": (env.get("PGHOST") or "").strip(),
+        "port": (env.get("PGPORT") or "").strip() or DEFAULT_PG_PORT,
+        "user": (env.get("PGUSER") or "").strip() or DEFAULT_PG_USER,
+        "db": (env.get("PGDATABASE") or "").strip() or DEFAULT_PG_DB,
+    }
+
+
+def build_psql_command(cfg: dict | None = None) -> list[str]:
+    """依環境變數組出 psql 指令；設定 PGHOST 時走本機 psql，否則走 docker exec。"""
+    cfg = pg_config() if cfg is None else cfg
+    if cfg["host"]:
+        return [
+            "psql",
+            "-h", cfg["host"],
+            "-p", cfg["port"],
+            "-U", cfg["user"],
+            "-d", cfg["db"],
+            "-v", "ON_ERROR_STOP=1",
+            "-t", "-A",
+        ]
+    return [
+        "docker", "exec", "-i", CONTAINER,
+        "psql", "-U", "thesis", "-d", "thesis_recovery",
+        "-v", "ON_ERROR_STOP=1", "-t", "-A",
+    ]
 
 
 def run_psql(sql: str) -> str:
     proc = subprocess.run(
-        [
-            "docker", "exec", "-i", CONTAINER,
-            "psql", "-U", "thesis", "-d", "thesis_recovery",
-            "-v", "ON_ERROR_STOP=1", "-t", "-A",
-        ],
+        build_psql_command(),
         input=sql,
         text=True,
         encoding="utf-8",
         capture_output=True,
-        timeout=60,
+        timeout=PSQL_TIMEOUT_SEC,
         check=False,
     )
     if proc.returncode != 0:
-        raise RuntimeError(f"psql failed: {proc.stderr.strip()}")
+        raise RuntimeError(f"psql failed: {_redact(proc.stderr.strip())}")
     return proc.stdout.strip()
 
 
@@ -47,6 +105,9 @@ def sql_lit(val: str | None) -> str:
     return "'" + str(val).replace("'", "''") + "'"
 
 
+# ---------------------------------------------------------------------------
+# 基準風險分數（M1）
+# ---------------------------------------------------------------------------
 def _oni_end_date(year: int, season: str) -> dt.date:
     """回傳該 ONI 季（3 個月滑動平均）的最後一個月月底；預測時嚴守季結束日 <= 評估日。"""
     end_map = {
@@ -146,48 +207,164 @@ def compute_baseline_risk_scores(dry_run: bool = False) -> dict:
     }
 
 
-def run_step(label: str, cmd: list[str]) -> dict:
-    proc = subprocess.run(cmd, text=True, encoding="utf-8", capture_output=True, timeout=120, check=False)
-    print(f"[{label}] exit={proc.returncode}")
-    if proc.stdout.strip():
-        print(proc.stdout.strip()[:1000])
-    if proc.returncode != 0 and proc.stderr.strip():
-        print(proc.stderr.strip()[:600], file=sys.stderr)
-    return {"step": label, "exit": proc.returncode}
+# ---------------------------------------------------------------------------
+# 步驟執行
+# ---------------------------------------------------------------------------
+def run_step(label: str, cmd: list[str], timeout: int = STEP_TIMEOUT_SEC) -> dict:
+    """執行單一步驟；逾時或例外都只回報，不會中斷管線。"""
+    started = dt.datetime.now(dt.timezone.utc)
+    try:
+        proc = subprocess.run(
+            cmd,
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        dur = round((dt.datetime.now(dt.timezone.utc) - started).total_seconds(), 2)
+        print(f"[{label}] TIMEOUT after {dur}s", file=sys.stderr)
+        return {
+            "step": label,
+            "exit": 124,
+            "status": "timeout",
+            "duration_sec": dur,
+            "error": f"timeout after {dur}s",
+        }
+    except Exception as exc:  # noqa: BLE001 - 單一步驟失敗不應中斷整條管線
+        dur = round((dt.datetime.now(dt.timezone.utc) - started).total_seconds(), 2)
+        print(f"[{label}] ERROR {type(exc).__name__}: {_redact(str(exc))}", file=sys.stderr)
+        return {
+            "step": label,
+            "exit": 1,
+            "status": "error",
+            "duration_sec": dur,
+            "error": f"{type(exc).__name__}: {_redact(str(exc))}",
+        }
+
+    dur = round((dt.datetime.now(dt.timezone.utc) - started).total_seconds(), 2)
+    stdout_tail = _redact(proc.stdout).strip()
+    stderr_tail = _redact(proc.stderr).strip()
+    print(f"[{label}] exit={proc.returncode} duration={dur}s")
+    if stdout_tail:
+        print(stdout_tail[:OUTPUT_TAIL_CHARS * 3])
+    if proc.returncode != 0 and stderr_tail:
+        print(stderr_tail[:OUTPUT_TAIL_CHARS], file=sys.stderr)
+    return {
+        "step": label,
+        "exit": proc.returncode,
+        "status": "ok" if proc.returncode == 0 else "failed",
+        "duration_sec": dur,
+        "stdout_tail": stdout_tail[-OUTPUT_TAIL_CHARS:],
+        "stderr_tail": stderr_tail[-OUTPUT_TAIL_CHARS:] if proc.returncode != 0 else "",
+    }
+
+
+def _run_risk_scores(dry_run: bool) -> tuple[dict, dict]:
+    try:
+        summary = compute_baseline_risk_scores(dry_run=dry_run)
+        print("[compute_baseline_risk_scores]", json.dumps(summary, ensure_ascii=False))
+        return summary, {
+            "step": "compute_baseline_risk_scores",
+            "exit": 0,
+            "status": "ok",
+            "detail": summary,
+        }
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"[compute_baseline_risk_scores] ERROR {type(exc).__name__}: {_redact(str(exc))}",
+            file=sys.stderr,
+        )
+        return {"error": f"{type(exc).__name__}: {_redact(str(exc))}"}, {
+            "step": "compute_baseline_risk_scores",
+            "exit": 1,
+            "status": "failed",
+            "error": f"{type(exc).__name__}: {_redact(str(exc))}",
+        }
+
+
+def _record_crawl_run(summary: dict, status: str, rows_upserted: int) -> None:
+    """把本次管線結果寫入 automation.crawl_runs（失敗不影響管線結果）。"""
+    details = json.dumps(summary, ensure_ascii=False)
+    try:
+        run_psql(
+            "INSERT INTO automation.crawl_runs (job_name, finished_at, status, rows_upserted, details) "
+            f"VALUES ('run_daily_pipeline', now(), {sql_lit(status)}, {int(rows_upserted)}, {sql_lit(details)}::jsonb);"
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"[crawl_runs] 寫入失敗（不影響管線結果）: {_redact(str(exc))}", file=sys.stderr)
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--dry-run", action="store_true", help="僅測試解析與流程，不寫入 DB")
-    ap.add_argument("--skip-dashboard", action="store_true", help="跳過刷新儀表板")
+    ap.add_argument("--skip-dashboards", action="store_true", help="跳過刷新儀表板")
     args = ap.parse_args()
 
-    started = dt.datetime.now(dt.timezone.utc).isoformat()
-    steps = []
+    started = dt.datetime.now(dt.timezone.utc)
+    steps: list[dict] = []
+
     bao2_cmd = [sys.executable, str(HERE / "fetch_bao2_wra.py")]
     oni_cmd = [sys.executable, str(HERE / "fetch_noaa_oni.py")]
+    news_cmd = [sys.executable, str(HERE / "fetch_news_bulletins.py"), "--live"]
+    matrix_cmd = [
+        sys.executable,
+        str(HERE / "score_matrix_5x5.py"),
+        "--sync-bulletin-impacts",
+        "--upsert-matrix",
+    ]
     if args.dry_run:
         bao2_cmd.append("--dry-run")
         oni_cmd.append("--dry-run")
+        news_cmd.append("--dry-run")
+        # score_matrix_5x5.py 沒有 --dry-run，其旗標皆會寫入 DB：
+        # dry-run 模式下僅做參數／載入檢查（無旗標 → 印出說明並正常結束），不做任何 DB 寫入。
+        matrix_cmd = [sys.executable, str(HERE / "score_matrix_5x5.py")]
 
     steps.append(run_step("fetch_bao2_wra", bao2_cmd))
     steps.append(run_step("fetch_noaa_oni", oni_cmd))
-    risk_summary = compute_baseline_risk_scores(dry_run=args.dry_run)
-    print("[compute_baseline_risk_scores]", json.dumps(risk_summary, ensure_ascii=False))
+    steps.append(run_step("fetch_news_bulletins", news_cmd))
+    steps.append(run_step("score_matrix_5x5", matrix_cmd))
 
-    if not args.dry_run:
-        status = "success" if all(s["exit"] == 0 for s in steps) else "partial"
-        details = json.dumps({"started": started, "steps": steps, "risk": risk_summary}, ensure_ascii=False)
-        run_psql(
-            "INSERT INTO automation.crawl_runs (job_name, finished_at, status, rows_upserted, details) "
-            f"VALUES ('run_daily_pipeline', now(), {sql_lit(status)}, {risk_summary['rows_upserted']}, {sql_lit(details)}::jsonb);"
-        )
+    risk_summary, risk_step = _run_risk_scores(args.dry_run)
+    steps.append(risk_step)
 
-    if not args.skip_dashboard and not args.dry_run:
+    if not args.skip_dashboards and not args.dry_run:
+        steps.append(run_step("build_map_prototype", [sys.executable, str(MAP_SCRIPT)]))
         steps.append(run_step("build_dashboard", [sys.executable, str(DASHBOARD_SCRIPT)]))
 
-    all_ok = all(s["exit"] == 0 for s in steps)
-    return 0 if all_ok else 1
+    fetch_steps = [s for s in steps if s["step"] in FETCH_STEPS]
+    fetch_failed = [s for s in fetch_steps if s["exit"] != 0]
+    any_failed = [s for s in steps if s["exit"] != 0]
+
+    if fetch_steps and len(fetch_failed) == len(fetch_steps):
+        status = "failed"
+        exit_code = 1
+    elif any_failed:
+        status = "partial"
+        exit_code = 0
+    else:
+        status = "success"
+        exit_code = 0
+
+    summary = {
+        "job": "run_daily_pipeline",
+        "started_at": started.isoformat(),
+        "finished_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "dry_run": bool(args.dry_run),
+        "skip_dashboards": bool(args.skip_dashboards),
+        "status": status,
+        "exit_code": exit_code,
+        "steps": steps,
+        "risk": risk_summary,
+    }
+
+    if not args.dry_run:
+        _record_crawl_run(summary, status, int(risk_summary.get("rows_upserted") or 0))
+
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return exit_code
 
 
 if __name__ == "__main__":

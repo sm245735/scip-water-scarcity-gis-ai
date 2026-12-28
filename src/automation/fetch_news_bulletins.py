@@ -24,6 +24,7 @@ import datetime as dt
 import hashlib
 import html
 import json
+import os
 import re
 import ssl
 import subprocess
@@ -77,6 +78,10 @@ CHALLENGE_MARKERS = (
 )
 
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+
+# live 新聞（park_news）園區防誤判：南部水庫新聞不得被歸成 hsinchu。
+SOUTHERN_RESERVOIR_RE = re.compile(r"南部水庫|曾文|烏山頭|南化")
+HSINCHU_REGION_RE = re.compile(r"新竹|寶山|竹科")
 
 # 園區關鍵字（回補歷史預警時的 park_id 判定）
 PARK_RULES: tuple[tuple[str, dict[str, Any]], ...] = (
@@ -334,8 +339,31 @@ def sql_lit(value: Any) -> str:
 
 
 def run_psql(sql: str, timeout: int = 120) -> str:
-    proc = subprocess.run(
-        [
+    """以 psql 執行 SQL（雙模式）。
+
+    - ``PGHOST`` 有值 → 容器內（``db_net``）直接呼叫原生 ``psql``；
+      密碼僅由 ``PGPASSWORD`` 環境變數帶入（絕不出現在命令列參數）。
+    - ``PGHOST`` 為空 → Windows 主機，沿用 ``docker exec -i ... psql``。
+    """
+    pg_host = os.environ.get("PGHOST", "").strip()
+    if pg_host:
+        cmd = [
+            "psql",
+            "-h",
+            pg_host,
+            "-p",
+            os.environ.get("PGPORT", "5432"),
+            "-U",
+            os.environ.get("PGUSER", "thesis"),
+            "-d",
+            os.environ.get("PGDATABASE", "thesis_recovery"),
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-t",
+            "-A",
+        ]
+    else:
+        cmd = [
             "docker",
             "exec",
             "-i",
@@ -349,7 +377,9 @@ def run_psql(sql: str, timeout: int = 120) -> str:
             "ON_ERROR_STOP=1",
             "-t",
             "-A",
-        ],
+        ]
+    proc = subprocess.run(
+        cmd,
         input=sql,
         text=True,
         encoding="utf-8",
@@ -767,6 +797,31 @@ def run_backfill(dry_run: bool = False) -> dict:
 # --------------------------------------------------------------------------- #
 # (2) Live 抓取
 # --------------------------------------------------------------------------- #
+def classify_live_news_park(
+    title: str, content: str, default_park_id: str
+) -> str:
+    """live 新聞（``park_news``）園區守門：南部水庫新聞一律歸 ``southern``。
+
+    規則（回歸守門，防止未來 live 抓取把南部水庫新聞誤判為 hsinchu）：
+    1. 標題命中 ``南部水庫|曾文|烏山頭|南化`` → ``southern``
+       （除非標題同時命中 ``新竹|寶山|竹科``，該則為跨園區報導，維持原園區）。
+    2. 僅內文命中南部水庫關鍵字，且標題與內文都未命中 ``新竹|寶山|竹科``
+       → ``southern``。
+    3. 其餘維持 ``default_park_id``。
+    """
+    head = title or ""
+    body = content or ""
+    if SOUTHERN_RESERVOIR_RE.search(head):
+        if HSINCHU_REGION_RE.search(head):
+            return default_park_id
+        return "southern"
+    if SOUTHERN_RESERVOIR_RE.search(body):
+        if HSINCHU_REGION_RE.search(head) or HSINCHU_REGION_RE.search(body):
+            return default_park_id
+        return "southern"
+    return default_park_id
+
+
 def fetch_google_news(
     query: str, park_id: str, source_type: str, source_name: str, limit: int
 ) -> tuple[list[dict], int, list[str], dict]:
@@ -800,8 +855,12 @@ def fetch_google_news(
             dropped += 1
             continue
         content = strip_html(item["description"])[:1000] or title
+        # live 園區新聞守門：南部水庫新聞不得被歸到 hsinchu（回歸保護）。
+        eff_park_id = park_id
+        if source_type == "park_news":
+            eff_park_id = classify_live_news_park(title, content, park_id)
         rec = make_record(
-            park_id=park_id,
+            park_id=eff_park_id,
             source_type=source_type,
             source_name=source_name,
             published_at=published,
