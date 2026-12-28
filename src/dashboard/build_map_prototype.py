@@ -604,7 +604,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>臺灣北・中・南科學園區水資源風險監控儀表板</title>
+<title>臺灣三大科學園區（竹科・中科・南科）水資源風險監控儀表板</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2016%2016%22%3E%3Cpath%20fill%3D%22%230369a1%22%20d%3D%22M8%200Q2%207%202%2010a6%206%200%200%200%2012%200Q14%207%208%200%22%2F%3E%3Cpath%20fill%3D%22%2314b8a6%22%20stroke%3D%22white%22%20d%3D%22M3%2010Q5%208%208%2010t5%200a5%205%200%200%201-10%200Z%22%2F%3E%3C%2Fsvg%3E" />
 <style id="leaflet-css">__LEAFLET_CSS__</style>
 <script id="leaflet-js">__LEAFLET_JS__</script>
 <style>
@@ -699,6 +700,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .b-danger { background: #fdecec; color: var(--red); }
   .b-blue { background: #e8f0fa; color: var(--blue); }
   .b-accent { background: #f9eef0; color: var(--accent); }
+  .b-connected { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
   .res-card {
     border: 1px solid var(--line);
     border-left: 4px solid var(--blue);
@@ -738,23 +740,21 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     font-weight: 700;
     /* 批次 3B：未命中格為淡色調背景 → 深色墨水（#1f2937），確保 1–25 每格數字都清晰高對比 */
     color: #1f2937;
-    opacity: 0.28;
-    filter: saturate(0.55);
-    transition: transform .18s ease, opacity .18s ease, filter .18s ease;
+    background: #e5e7eb;
+    background: color-mix(in srgb, var(--risk-color) 22%, white);
+    transition: transform .18s ease;
     overflow: hidden;
   }
   /* 有徽章時：分數穩定錨定左下角，徽章固定右上角，兩者 bounding rect 絕不重疊 */
   .mx-cell.has-tags { align-items: flex-end; justify-content: flex-start; padding: 0 0 3px 6px; }
-  .mx-cell:hover { opacity: 0.6; }
+  .mx-cell:not(.hit):hover { box-shadow: inset 0 0 0 2px var(--risk-color); }
   .mx-hdr { background: transparent; color: var(--muted); font-weight: 700; height: 22px; display: flex; align-items: center; justify-content: center; }
   .mx-cell.hit {
-    opacity: 1;
-    filter: none;
-    /* 批次 3B：命中格為飽和深色底 → 白字維持高對比 */
-    color: #fff;
+    background: var(--risk-color);
+    color: var(--hit-ink);
     transform: scale(1.12);
     z-index: 3;
-    border: 2px solid #111827;               /* 深炭黑外框 */
+    border: 2px solid var(--risk-color);
     animation: pulseRing 2.6s ease-out infinite;
   }
   .mx-cell.hit::after {                      /* 白色內框 */
@@ -797,9 +797,10 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   }
   .layer-fab:hover { border-color: var(--accent); color: var(--accent); box-shadow: 0 3px 12px rgba(16,24,40,0.24); }
   .layer-fab.open { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .home-fab { position: absolute; top: 40px; left: 0; }
   .layer-popover {
     position: absolute;
-    top: 42px; left: 0;
+    top: 80px; left: 0;
     width: 288px;
     background: rgba(255,255,255,0.98);
     border: 1px solid var(--line);
@@ -1600,7 +1601,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       <button type="button" id="sidebar-toggle" class="sb-toggle" aria-label="展開或收合側邊欄" aria-expanded="true" title="展開或收合側邊欄">☰</button>
       <div class="brand">
         <small>NCCU MPA THESIS ｜ M3+ 風險監控與後台維運儀表板</small>
-        <h1>臺灣北・中・南科學園區水資源風險監控儀表板</h1>
+        <h1>臺灣三大科學園區（竹科・中科・南科）水資源風險監控儀表板</h1>
       </div>
     </div>
     <div class="header-right">
@@ -1612,7 +1613,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       </div>
       <div class="nav-pills" id="park-nav">
         <button class="nav-pill active" data-park="all">全臺總覽</button>
-        <button class="nav-pill" data-park="hsinchu">北科（竹科）</button>
+        <button class="nav-pill" data-park="hsinchu">竹科</button>
         <button class="nav-pill" data-park="central">中科</button>
         <button class="nav-pill" data-park="southern">南科</button>
       </div>
@@ -1662,6 +1663,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             <path d="M2.6 16.4 12 21l9.4-4.6"></path>
           </svg>
         </button>
+        <button type="button" class="layer-fab home-fab" id="home-fab" title="回到全臺總覽（重設地圖視角）" aria-label="回到全臺總覽">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 10.5 12 3l9 7.5"></path>
+            <path d="M5 9.5V20h5v-6h4v6h5V9.5"></path>
+          </svg>
+        </button>
         <div class="layer-popover" id="layer-popover" role="dialog" aria-label="圖層開關">
           <div class="layer-pop-title">圖層開關</div>
           <div class="layer-toggles">
@@ -1679,7 +1686,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
             <div class="layer-sub-title">免費底圖（免費免 Key）</div>
             <label><input type="radio" name="basemap-src" value="none" checked /> 無底圖（純縣市向量，離線最清晰）</label>
-            <label><input type="radio" name="basemap-src" value="osm" id="lyr-basemap" /> 🌍 OpenStreetMap 免費街道圖（免 Key）</label>
             <label><input type="radio" name="basemap-src" value="nlsc_emap" /> 🗺️ 內政部國土測繪中心・臺灣通用電子地圖（免費免 Key）</label>
             <label><input type="radio" name="basemap-src" value="nlsc_photo" /> 🛰️ 內政部國土測繪中心・臺灣正射衛星影像（免費免 Key）</label>
             <span class="meta-line" id="basemap-status"></span>
@@ -1698,7 +1704,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       <!-- 置頂：結果卡 + 5×5 風險矩陣 -->
       <div class="section" id="risk-section">
-        <h2 id="panel-title">全臺科學園區總風險 <span><span class="badge b-accent">模型已連線</span><button type="button" class="info-tip" data-tip="模型已連線＝儀表板已實際連上資料庫並取得真實評分，不是離線示範資料。" aria-label="說明">i</button></span></h2>
+        <h2 id="panel-title">全臺科學園區總風險 <span><span class="badge b-connected">模型已連線</span><button type="button" class="info-tip" data-tip="模型已連線＝儀表板已實際連上資料庫並取得真實評分，不是離線示範資料。" aria-label="說明">i</button></span></h2>
         <div id="result-card"></div>
         <div class="mx-title">5×5 風險矩陣｜橫軸 I1–I5（衝擊）× 縱軸 L1–L5（機率）</div>
         <div id="matrix-grid" class="matrix-grid"></div>
@@ -1797,7 +1803,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           <div class="news-filter-row">
             <div class="news-filter-group" role="group" aria-label="園區篩選">
               <button type="button" class="news-pill active" data-news-park="all" aria-pressed="true">全臺</button>
-              <button type="button" class="news-pill" data-news-park="hsinchu" aria-pressed="false">北科</button>
+              <button type="button" class="news-pill" data-news-park="hsinchu" aria-pressed="false">竹科</button>
               <button type="button" class="news-pill" data-news-park="central" aria-pressed="false">中科</button>
               <button type="button" class="news-pill" data-news-park="southern" aria-pressed="false">南科</button>
               <button type="button" class="news-pill" data-news-park="national" aria-pressed="false">全臺展望</button>
@@ -1879,7 +1885,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
               <div class="form-row">
                 <label>園區</label>
                 <div class="check-row">
-                  <label><input type="checkbox" name="retrain-park" value="hsinchu" checked /> 北科（竹科）</label>
+                  <label><input type="checkbox" name="retrain-park" value="hsinchu" checked /> 竹科</label>
                   <label><input type="checkbox" name="retrain-park" value="central" checked /> 中科</label>
                   <label><input type="checkbox" name="retrain-park" value="southern" checked /> 南科</label>
                 </div>
@@ -2213,10 +2219,13 @@ if (!hasLeaflet) document.getElementById('offline-note').style.display = 'block'
 
 let map, layers = {};
 const PARK_COLORS = { hsinchu: '#8b1e2d', central: '#1d5b9b', southern: '#1b7a4f' };
-const PARK_TAG = { hsinchu: '北', central: '中', southern: '南' };
-const PARK_SHORT = { hsinchu: '北科（竹科新竹基地）', central: '中科（台中園區）', southern: '南科（台南園區）' };
+const PARK_TAG = { hsinchu: '竹', central: '中', southern: '南' };
+const PARK_SHORT = { hsinchu: '竹科（新竹基地）', central: '中科（台中園區）', southern: '南科（台南園區）' };
 const PARK_WARN_KEY = { hsinchu: 'north', central: 'central', southern: 'south' };
-let currentPark = 'all';
+let activeParkId = 'all';
+const parkBoundsById = {};
+let isProgrammaticMove = false;
+let progMoveTimer = null;
 let currentTab = 'ml';
 let chartMode = 'drought2021';
 
@@ -2409,7 +2418,8 @@ function buildMatrix(hits, simCell) {
       const tags = hasTags
         ? `<span class="mx-tags">${hit.tags.map(t => `<b>${escHtml(t)}</b>`).join('')}</span>` : '';
       const tip = `L${l} × I${i} = ${score}${hit ? '（命中）' : ''}${isSim ? '（模擬情境）' : ''}`;
-      html += `<div class="${cls}" style="background:${bg}" title="${tip}"><span class="mx-score">${score}</span>${tags}</div>`;
+      const hitInk = score >= 10 && score < 20 ? '#111827' : '#fff';
+      html += `<div class="${cls}" style="--risk-color:${bg};--hit-ink:${hitInk}" title="${tip}"><span class="mx-score">${score}</span>${tags}</div>`;
     }
   }
   grid.innerHTML = html;
@@ -3192,7 +3202,7 @@ function renderTabPanel(park) {
 }
 
 function renderPanel(parkId) {
-  currentPark = parkId;
+  activeParkId = parkId;
   const isAll = parkId === 'all';
   const parks = isAll ? D.config.parks : D.config.parks.filter(p => p.park_id === parkId);
   const risks = parks.map(riskOf);
@@ -3207,13 +3217,13 @@ function renderPanel(parkId) {
   if (_simBadge) _simBadge.hidden = true;
 
   if (isAll) {
-    document.getElementById('panel-title').innerHTML = `全臺科學園區總風險 <span><span class="badge b-accent">模型已連線</span>${tipIcon('模型已連線＝儀表板已實際連上資料庫並取得真實評分，不是離線示範資料。')}</span>`;
+    document.getElementById('panel-title').innerHTML = `全臺科學園區總風險 <span><span class="badge b-connected">模型已連線</span>${tipIcon('模型已連線＝儀表板已實際連上資料庫並取得真實評分，不是離線示範資料。')}</span>`;
     document.getElementById('source-note').innerHTML = D.config.parks.map(p =>
       `• <strong>${p.park_name}</strong>：${p.polygon_source}${p.anchor ? `｜主基地錨點 <code>${p.anchor[0]}, ${p.anchor[1]}</code>` : ''}`
     ).join('<br/>');
   } else {
     const p = parks[0];
-    document.getElementById('panel-title').innerHTML = `${escHtml(p.park_name)} 風險 <span><span class="badge b-accent">模型已連線｜${escHtml(p.park_id)}</span>${tipIcon('模型已連線＝儀表板已實際連上資料庫並取得真實評分，不是離線示範資料。')}</span>`;
+    document.getElementById('panel-title').innerHTML = `${escHtml(p.park_name)} 風險 <span><span class="badge b-connected">模型已連線｜${escHtml(p.park_id)}</span>${tipIcon('模型已連線＝儀表板已實際連上資料庫並取得真實評分，不是離線示範資料。')}</span>`;
     document.getElementById('source-note').innerHTML =
       `園區邊界來源：<strong>${p.polygon_source}</strong><br/>` +
       `主基地錨點：<code>${p.anchor ? p.anchor[0] + ', ' + p.anchor[1] : '—'}</code>（面積最大單一 Polygon 代表點）<br/>` +
@@ -3230,7 +3240,7 @@ function renderPanel(parkId) {
   const worstSrc = safeUrl(worst.sourceUrl);
   const jumpPark = (worst && worst.park && worst.park.park_id) ? String(worst.park.park_id) : String(parkId || 'all');
   const jumpNewsHtml = '<button type="button" class="btn-link-news" data-jump-news="' + escHtml(jumpPark) + '">全部相關新聞 →</button>';
-  const PE_PARK_SHORT = { hsinchu: '北科', central: '中科', southern: '南科' };
+  const PE_PARK_SHORT = { hsinchu: '竹科', central: '中科', southern: '南科' };
   const peTable = risks.map(r => {
     const rl = lightOf(r.score);
     const parkShort = PE_PARK_SHORT[r.park.park_id] || escHtml(PARK_SHORT[r.park.park_id] || r.park.park_name);
@@ -3341,14 +3351,24 @@ function overviewLatLngBounds() {
   return b;
 }
 
-function selectPark(parkId) {
+function finishMapMove() {
+  clearTimeout(progMoveTimer);
+  isProgrammaticMove = false;
+}
+
+function selectPark(parkId, opts = { syncMap: true }) {
   document.querySelectorAll('.nav-pill').forEach(b => b.classList.toggle('active', b.dataset.park === parkId));
   renderPanel(parkId);
   const _as = document.querySelector('aside'); if (_as) _as.scrollTop = 0;
-  if (!hasLeaflet) return;
+  if (!hasLeaflet || opts.syncMap === false) return;
+  const bounds = parkBoundsById[parkId];
+  if (parkId !== 'all' && !bounds) return;
+  isProgrammaticMove = true;
+  clearTimeout(progMoveTimer);
+  progMoveTimer = setTimeout(finishMapMove, 950);
   if (parkId === 'all') {
     if ((window.innerWidth || 0) <= 768) {
-      // 窄螢幕（390px 等）：fitBounds + 上下留白，避免 北科／寶二 標籤被頂欄裁切
+      // 窄螢幕（390px 等）：fitBounds + 上下留白，避免 竹科／寶二 標籤被頂欄裁切
       map.fitBounds(overviewLatLngBounds(), {
         paddingTopLeft: [12, 48], paddingBottomRight: [12, 16], animate: true, duration: 0.7,
       });
@@ -3356,25 +3376,9 @@ function selectPark(parkId) {
       map.flyTo([23.75, 120.75], 8, { duration: 0.7 });
     }
   } else {
-    const groupPts = [];
-    D.science_parks.features.filter(f => f.properties.park_id === parkId).forEach(f => {
-      groupPts.push(L.geoJSON(f).getBounds());
+    map.flyToBounds(bounds, {
+      paddingTopLeft: [32, 60], paddingBottomRight: [32, 32], maxZoom: 11, duration: 0.7,
     });
-    D.key_reservoirs.features.filter(f => f.properties.park_id === parkId).forEach(f => {
-      const [lon, lat] = f.geometry.coordinates;
-      groupPts.push(L.latLngBounds([[lat, lon], [lat, lon]]));
-    });
-    if (groupPts.length) {
-      let b = groupPts[0];
-      groupPts.slice(1).forEach(x => b.extend(x));
-      /* 批次 3B：改用 fitBounds 並加大上緣留白（paddingTopLeft），
-         避免 北科／中科／南科 的標籤被地圖頂欄或橫幅裁切 */
-      map.fitBounds(b.pad(0.28), {
-        paddingTopLeft: [12, 72],
-        paddingBottomRight: [12, 28],
-        animate: true, duration: 0.7,
-      });
-    }
   }
 }
 
@@ -3390,7 +3394,7 @@ document.getElementById('park-tabs').addEventListener('click', e => {
   currentTab = btn.dataset.tab;
   document.querySelectorAll('#park-tabs .tab-btn').forEach(b => b.classList.toggle('active', b === btn));
   syncTabAria();
-  const p = D.config.parks.find(x => x.park_id === currentPark);
+  const p = D.config.parks.find(x => x.park_id === activeParkId);
   if (p) renderTabPanel(p);
 });
 
@@ -3422,12 +3426,15 @@ document.addEventListener('click', e => {
     fab.setAttribute('aria-expanded', open ? 'true' : 'false');
   });
   pop.addEventListener('click', e => e.stopPropagation());
-  document.addEventListener('click', () => {
-    if (pop.classList.contains('open')) {
-      pop.classList.remove('open');
-      fab.classList.remove('open');
-      fab.setAttribute('aria-expanded', 'false');
-    }
+  function closeLayers() {
+    pop.classList.remove('open');
+    fab.classList.remove('open');
+    fab.setAttribute('aria-expanded', 'false');
+  }
+  document.addEventListener('click', closeLayers);
+  document.getElementById('home-fab').addEventListener('click', () => {
+    closeLayers();
+    selectPark('all', { syncMap: true });
   });
 })();
 
@@ -3474,8 +3481,8 @@ function simPresetLabel() {
   return '自訂情境';
 }
 function simRisks() {
-  const isAll = currentPark === 'all';
-  const parks = isAll ? D.config.parks : D.config.parks.filter(p => p.park_id === currentPark);
+  const isAll = activeParkId === 'all';
+  const parks = isAll ? D.config.parks : D.config.parks.filter(p => p.park_id === activeParkId);
   const L = simLevelFromStorage(Number(SIM.storage));
   const I = Number(SIM.impact);
   return parks.map(park => {
@@ -3493,14 +3500,14 @@ function renderSimPanel() {
   if (!risks.length) return;
   const worst = risks.reduce((a, b) => (b.score > a.score ? b : a), risks[0]);
   const light = lightOf(worst.score);
-  const isAll = currentPark === 'all';
-  const SIM_PARK_SHORT = { hsinchu: '北科', central: '中科', southern: '南科' };
+  const isAll = activeParkId === 'all';
+  const SIM_PARK_SHORT = { hsinchu: '竹科', central: '中科', southern: '南科' };
   const cardTitle = isAll
     ? '全臺科學園區總風險（模擬）'
-    : `${PARK_SHORT[currentPark] || worst.park.park_name} 風險（模擬）`;
+    : `${PARK_SHORT[activeParkId] || worst.park.park_name} 風險（模擬）`;
   const rows = risks.map(r => {
     const rl = lightOf(r.score);
-    /* 批次 3B：修正多餘單字（北／中／南）欄位 → 與實測表一致顯示「北科／中科／南科」 */
+    /* 批次 3B：修正多餘單字（北／中／南）欄位 → 與實測表一致顯示「竹科／中科／南科」 */
     const parkShort = SIM_PARK_SHORT[r.park.park_id] || r.park.park_name;
     return `<tr>
       <td style="white-space:nowrap;">${escHtml(parkShort)}</td>
@@ -3579,7 +3586,7 @@ function simApplyPreset(name) {
     const badge = document.getElementById('sim-badge');
     if (badge) badge.hidden = true;
     simSyncUI();
-    renderPanel(currentPark);   // 精準還原實測值
+    renderPanel(activeParkId);   // 精準還原實測值
     syncSimToMap();             // 批次 4：地圖同步還原實測配色與 Label
     return;
   }
@@ -3641,8 +3648,8 @@ function simApplyPreset(name) {
    模組 B：一鍵離線匯出（純前端 Blob + <a download>，零網路依賴）
    ============================================================ */
 function exportSummaryRows() {
-  const isAll = currentPark === 'all';
-  const parks = isAll ? D.config.parks : D.config.parks.filter(p => p.park_id === currentPark);
+  const isAll = activeParkId === 'all';
+  const parks = isAll ? D.config.parks : D.config.parks.filter(p => p.park_id === activeParkId);
   return parks.map(park => {
     const r = riskOf(park);
     const lt = lightOf(r.score);
@@ -3688,21 +3695,21 @@ function exportRiskJSON() {
   const out = {
     generated_at: D.generated_at || null,
     exported_at: new Date().toISOString(),
-    scope: currentPark,
-    scope_label: currentPark === 'all' ? '全臺總覽' : (PARK_SHORT[currentPark] || currentPark),
+    scope: activeParkId,
+    scope_label: activeParkId === 'all' ? '全臺總覽' : (PARK_SHORT[activeParkId] || activeParkId),
     simulation: SIM.active
       ? { active: true, storage_pct: Number(SIM.storage), impact_level: Number(SIM.impact), preset: SIM.preset }
       : { active: false },
     rows,
   };
-  downloadFile('risk_summary_' + currentPark + '.json', JSON.stringify(out, null, 2), 'application/json');
+  downloadFile('risk_summary_' + activeParkId + '.json', JSON.stringify(out, null, 2), 'application/json');
 }
 function exportRiskCSV() {
   const rows = exportSummaryRows();
   const cols = Object.keys(rows.length ? rows[0] : { park_id: '', park_name: '' });
   const lines = [cols.join(',')];
   rows.forEach(r => lines.push(cols.map(c => csvCell(r[c])).join(',')));
-  downloadFile('risk_summary_' + currentPark + '.csv', '\ufeff' + lines.join('\r\n'), 'text/csv');
+  downloadFile('risk_summary_' + activeParkId + '.csv', '\ufeff' + lines.join('\r\n'), 'text/csv');
 }
 (function initExport() {
   const jb = document.getElementById('export-json-btn');
@@ -3786,11 +3793,6 @@ if (hasLeaflet) {
   // 批次 4：免費免 Key 底圖（取代需 API Key 的 CARTO）；離線時靜默失敗
   const BASEMAP_SOURCES = {
     none: null,
-    osm: {
-      url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-      attribution: '&copy; OpenStreetMap contributors',
-      maxZoom: 19,
-    },
     nlsc_emap: {
       url: 'https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}',
       attribution: '內政部國土測繪中心・臺灣通用電子地圖',
@@ -3840,6 +3842,10 @@ if (hasLeaflet) {
     style: f => ({ color: PARK_COLORS[f.properties.park_id] || '#8b1e2d', weight: 2.5, fillOpacity: 0.32 }),
     onEachFeature: (f, lyr) => {
       const p = f.properties;
+      if (p.park_id && lyr.getBounds && lyr.getBounds().isValid()) {
+        const bounds = parkBoundsById[p.park_id] ||= L.latLngBounds([]);
+        bounds.extend(lyr.getBounds());
+      }
       lyr.bindPopup(`<strong>${p.name}</strong><br/>面積：約 ${p.area_km2} km²<br/>來源：${p.source}`);
       lyr.on('click', () => selectPark(p.park_id));
       // 批次 4：保存原始實測配色與園區 id，供模擬器即時重塗／還原
@@ -3855,6 +3861,39 @@ if (hasLeaflet) {
 
   // 園區主基地 ↔ 供應水庫連線（起點固定使用 D.park_anchors 主基地代表點）
   const anchors = D.park_anchors || {};
+  for (const [id, anchor] of Object.entries(anchors)) {
+    if (!parkBoundsById[id] && anchor && anchor.length === 2) {
+      parkBoundsById[id] = L.latLngBounds([anchor]);
+    }
+  }
+
+  // invalidateSize 可單獨觸發 moveend，避免側欄收合改變選取園區。
+  let viewMoving = false;
+  map.on('movestart', () => { viewMoving = true; });
+  map.on('moveend', () => {
+    const moved = viewMoving;
+    viewMoving = false;
+    if (isProgrammaticMove) {
+      finishMapMove();
+      return;
+    }
+    if (!moved || !document.getElementById('view-map').getClientRects().length) return;
+    const z = map.getZoom();
+    const center = map.getCenter();
+    const viewBounds = map.getBounds();
+    const parks = Object.entries(parkBoundsById);
+    if (z >= 9) {
+      const nearest = parks.map(([id, bounds]) => ({
+        id, visible: viewBounds.intersects(bounds), distance: center.distanceTo(bounds.getCenter()),
+      })).sort((a, b) => b.visible - a.visible || a.distance - b.distance)[0];
+      if (nearest && nearest.id !== activeParkId && (nearest.visible || nearest.distance <= 55000)) {
+        selectPark(nearest.id, { syncMap: false });
+      }
+    } else if (z <= 8 && activeParkId !== 'all' &&
+               parks.filter(([, bounds]) => viewBounds.contains(bounds.getCenter())).length >= 2) {
+      selectPark('all', { syncMap: false });
+    }
+  });
   const linkLines = [];
   D.config.parks.forEach(p => {
     const anchor = anchors[p.park_id];
@@ -3942,7 +3981,7 @@ if (hasLeaflet) {
       pos = [c.lat, c.lng];
     }
     const col = PARK_COLORS[pid] || '#8b1e2d';
-    const shortPark = { hsinchu: '北科', central: '中科', southern: '南科' }[pid] || (p.name || '');
+    const shortPark = { hsinchu: '竹科', central: '中科', southern: '南科' }[pid] || (p.name || '');
     const mk = L.marker(pos, {
       icon: L.divIcon({
         className: 'map-lbl-wrap',
@@ -5473,7 +5512,7 @@ const NEWS_SOURCE_LABEL = {
   park_news: '園區新聞',
   wra_bulletin: '水利署供水通報'
 };
-const NEWS_PARK_LABEL = { hsinchu: '北科', central: '中科', southern: '南科', national: '全臺展望' };
+const NEWS_PARK_LABEL = { hsinchu: '竹科', central: '中科', southern: '南科', national: '全臺展望' };
 /* 批次 3B：經濟部旱災計畫五級水情衝擊燈號（THESIS_SPEC.md / 5×5 矩陣 I 軸） */
 const NEWS_IMPACT_LEVELS = {
   5: { label: 'I5 紅燈', color: '#dc2626', soft: '#fef2f2', text: '#991b1b' },

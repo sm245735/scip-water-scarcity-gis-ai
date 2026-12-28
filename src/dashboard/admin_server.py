@@ -1536,12 +1536,22 @@ JOB_MANAGER = JobManager()
 # 登入頁面（內建極簡報紙風；白底炭黑 + 政大酒紅；零外部 CDN）
 # ---------------------------------------------------------------------------
 
+FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+    '<rect width="64" height="64" rx="14" fill="#8C1D40"/>'
+    '<path d="M32 10c0 0-18 21-18 33a18 18 0 0 0 36 0C50 31 32 10 32 10z" fill="#38bdf8"/>'
+    '<path d="M16 44c5-4 11-4 16 0s11 4 16 0a18 18 0 0 1-32 0z" fill="#0284c7"/>'
+    '<circle cx="25" cy="34" r="3" fill="#e0f2fe" opacity="0.85"/>'
+    '</svg>'
+)
+
 LOGIN_HTML = """<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>登入｜論文資料視覺化儀表板</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.ico" />
 <style>
   :root {
     --ink: #1c1c1c;
@@ -1981,6 +1991,15 @@ class AdminHandler(BaseHTTPRequestHandler):
             self._send_json(403, {"ok": False, "message": "來源不被允許"})
             return
         path = unquote(urlsplit(self.path).path)
+        if path in ("/favicon.ico", "/favicon.svg"):
+            body = FAVICON_SVG.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         self._session = self._load_session()
         try:
             self._route_get(path)

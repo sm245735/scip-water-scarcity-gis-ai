@@ -137,7 +137,7 @@ Do not claim an agent was invoked unless its CLI or subagent execution actually 
   - `codex`（`gpt-6.3-astra`）：`"TASK" | codex exec -m gpt-6.3-astra --skip-git-repo-check --sandbox read-only -`（授權寫檔時改用 `--sandbox workspace-write`）。
   - `mcode`（MiniMax M4）：`"TASK" | mcode exec --input - --permission smart --timeout 3m`。
   - `mmx`（MiniMax Vision `1.0.31`）：圖表與視覺排版檢查。
-- **遠端 GitHub 倉庫**：`https://github.com/sm245735/scip-water-scarcity-gis-ai`（HEAD `044264c`；本機 `data/recovery/session_handoff_20260922/changes.bundle` 基於同一基準。未經使用者明確確認，嚴禁 `git push`）。
+- **遠端 GitHub 倉庫與自動推送規範**：`https://github.com/sm245735/scip-water-scarcity-gis-ai`（分支 `main`）。使用者已授權：**每次完成專案程式碼／設定／文件調整，並通過單元測試與推送前安全稽核（確認 0 個 `.env.web`/`.env.recovery`/明文密碼/`data/` 受保護檔/`>10MB` 大檔）後，一律自動 `git commit` 並 `git push origin main` 備份**（仍嚴禁 `git push --force` 或推送任何機密）。
 - **論文格式規範檔**：`D:\master_thesis\05. 論文\格式規範\`（政大 `學位論文格式規範.pdf`、`論文格式.pdf`、APA 格式範例 1 & 2）。
 
 ### 7.3 視覺化儀表板同步要求

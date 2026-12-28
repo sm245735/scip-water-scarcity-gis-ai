@@ -714,6 +714,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>寶二水庫碩士論文｜資料與實驗視覺化儀表板</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22%238C1D40%22%2F%3E%3Cpath%20d%3D%22M32%2010c0%200-18%2021-18%2033a18%2018%200%200%200%2036%200C50%2031%2032%2010%2032%2010z%22%20fill%3D%22%2338bdf8%22%2F%3E%3Cpath%20d%3D%22M16%2044c5-4%2011-4%2016%200s11%204%2016%200a18%2018%200%200%201-32%200z%22%20fill%3D%22%230284c7%22%2F%3E%3Ccircle%20cx%3D%2225%22%20cy%3D%2234%22%20r%3D%223%22%20fill%3D%22%23e0f2fe%22%20opacity%3D%220.85%22%2F%3E%3C%2Fsvg%3E" />
 <!-- Chart.js 由本地 vendor 檔案離線內嵌（build 時注入）；絕不引用任何外部 CDN -->
 __CHARTJS_BLOCK__
 <style>
@@ -1236,7 +1237,7 @@ __CHARTJS_BLOCK__
         </div>
         <div class="intro-step">
           <strong>3️⃣ 5×5 風險矩陣與跨區驗證</strong>
-          機率 × 衝擊＝1–25 分五級燈號，涵蓋北科（竹科）、中科、南科三大園區。
+          機率 × 衝擊＝1–25 分五級燈號，涵蓋竹科、中科、南科三大園區。
         </div>
       </div>
     </div>

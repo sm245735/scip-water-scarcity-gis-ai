@@ -16,7 +16,7 @@
   "parks": [
     {
       "park_id": "hsinchu",
-      "park_name": "新竹科學園區（北科）",
+      "park_name": "新竹科學園區（竹科）",
       "phase": "Phase A（論文深度實證核心：完整 10 年 CODiS 氣象＋v3 LSTM 精準機率＋5×5 風險矩陣）",
       "polygon_source": "OpenStreetMap relation/10351419（附本機手繪 SHP 對照圖層）",
       "primary_reservoir_id": 23,
