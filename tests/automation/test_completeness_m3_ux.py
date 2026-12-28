@@ -29,6 +29,32 @@ class TestCompleteness(unittest.TestCase):
         self.assertEqual(matrix.classify_rule_impact("二階限水", "供五停二")[0], 5)
         self.assertEqual(matrix.classify_rule_impact("公告", "")[0], 1)
 
+    def test_rule_headlines(self):
+        for title, expected in [
+            ("告別百年大旱惡夢 珍珠串挺進關鍵一哩拚2028年完工", 1),
+            ("新竹水情亮黃燈 行政院指示全力跨區支援", 3),
+            ("新竹水情轉黃燈 翡翠水庫支援石門水庫", 3),
+            ("審慎因應枯水期用水，臺中調整為水情提醒綠燈，新竹維持減壓供水黃燈", 3),
+            ("臺中水情綠燈，新竹水情黃燈", 3),
+            ("枯水期水情提醒綠燈", 2),
+            ("告別大旱，水情正常", 1),
+        ]:
+            with self.subTest(title=title):
+                self.assertEqual(matrix.classify_rule_impact(title, "")[0], expected)
+
+    def test_resilience_guard(self):
+        self.assertEqual(matrix.classify_rule_impact("工程完工", "回顧大旱"),
+                         (1, "規則初判：供水韌性／正向建設"))
+        self.assertEqual(matrix.classify_rule_impact("工程完工", "蓄水不足一成")[0], 5)
+        self.assertEqual(matrix.classify_rule_impact("大旱", "工程完工")[0], 4)
+
+    @unittest.skipUnless(hasattr(news, "CWA_COUNTY_RSS_BY_PARK"), "CWA county RSS mapping unavailable")
+    def test_cwa_county_rss_by_park(self):
+        for park in ("hsinchu", "central", "southern"):
+            with self.subTest(park=park):
+                self.assertIn(park, news.CWA_COUNTY_RSS_BY_PARK)
+                self.assertTrue(news.CWA_COUNTY_RSS_BY_PARK[park])
+
     def test_evidence(self):
         noise = dict(title="防減災系統", published_date="2026-12-28")
         water = dict(title="乾旱", published_date="2026-12-27")

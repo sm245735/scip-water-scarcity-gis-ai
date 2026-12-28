@@ -147,17 +147,25 @@ WRA_OFFICIAL_IMPACT_RULES: tuple[tuple[int, str], ...] = (
     (1, "水情正常"),
 )
 
-#: 規則初判關鍵字（level → 關鍵字清單），由最嚴重（I5）往低掃描
+RULE_ALERT_TERMS = (
+    (5, ("水情紅燈", "亮紅燈", "轉紅燈", "三階限水", "供五停二")),
+    (4, ("水情橘燈", "亮橘燈", "轉橘燈", "二階限水", "減量供水")),
+    (3, ("水情黃燈", "亮黃燈", "轉黃燈", "減壓供水", "一階限水")),
+    (2, ("水情綠燈", "亮綠燈", "轉綠燈", "水情提醒綠燈", "水情稍緊")),
+    (1, ("水情藍燈", "轉藍燈", "水情正常")),
+)
+
+RESILIENCE_TITLE = re.compile(r"告別.*大旱|珍珠串|完工|動土|擴建|韌性網|超前部署|不缺水|蓄水率100%")
+ACTIVE_ALERT = re.compile(r"限水|亮黃燈|亮橘燈|亮紅燈|減壓|減量|告急|不足[12一兩]成|個位數")
+
 RULE_IMPACT_KEYWORDS: tuple[tuple[int, tuple[str, ...]], ...] = (
     (
         5,
-        ("三階限水", "停水", "供五停二", "個位數", "不足1成", "不足一成", "跌破10%"),
+        ("個位數", "不足1成", "不足一成", "跌破10%"),
     ),
     (
         4,
         (
-            "二階限水",
-            "減量供水",
             "不足2成",
             "不足兩成",
             "逼近10%",
@@ -169,8 +177,6 @@ RULE_IMPACT_KEYWORDS: tuple[tuple[int, tuple[str, ...]], ...] = (
     (
         3,
         (
-            "一階限水",
-            "減壓供水",
             "偏乾",
             "枯水期",
             "人工增雨",
@@ -184,7 +190,6 @@ RULE_IMPACT_KEYWORDS: tuple[tuple[int, tuple[str, ...]], ...] = (
     (
         2,
         (
-            "水情稍緊",
             "低於五成",
             "低於5成",
             "防持續性豪雨",
@@ -216,11 +221,19 @@ def classify_rule_impact(
 ) -> tuple[int, str]:
     """以關鍵字規則初判公報的缺水影響等級（I1–I5）。
 
-    由最嚴重（I5）往低掃描，首個命中的關鍵字即為判定依據；無命中則為 I1。
+    優先採用最嚴重的明確燈號，再判斷正向建設標題，最後依一般關鍵字由重到輕判定。
     ``source_type`` 目前各來源共用同一組規則，保留供後續按來源微調。
     """
     _ = source_type  # 保留參數：目前各來源共用同一組關鍵字規則
     text = f"{title or ''}\n{content or ''}"
+    for level, terms in RULE_ALERT_TERMS:
+        for term in terms:
+            if term in text:
+                return level, f"規則初判：命中「{term}」"
+
+    if RESILIENCE_TITLE.search(title or "") and not ACTIVE_ALERT.search(text):
+        return 1, "規則初判：供水韌性／正向建設"
+
     for level, keywords in RULE_IMPACT_KEYWORDS:
         for keyword in keywords:
             if re.search(keyword, text):

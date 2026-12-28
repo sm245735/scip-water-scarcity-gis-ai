@@ -136,10 +136,31 @@ WRA_PAGES = (
     "https://www.wra.gov.tw/Rss.aspx",
     "https://www.wra.gov.tw/Rss.aspx?n=2968&sms=9081",
 )
-CWA_PAGES = (
-    "https://www.cwa.gov.tw/V8/C/C/Outlook/",
-    "https://www.cwa.gov.tw/rss/forecast/36_08.xml",
-)
+# 全國頁面入口已失效（V8/C/C/Outlook/ 固定 HTTP 404），改以各縣市預報 RSS 取資料。
+CWA_PAGES = ()
+
+# 園區 → 中央氣象署縣市天氣預報 RSS（依園區所在縣市）
+CWA_COUNTY_RSS_BY_PARK: dict[str, tuple[tuple[str, str], ...]] = {
+    "hsinchu": (
+        ("新竹市", "https://www.cwa.gov.tw/rss/forecast/36_14.xml"),
+        ("新竹縣", "https://www.cwa.gov.tw/rss/forecast/36_06.xml"),
+    ),
+    "central": (
+        ("臺中市", "https://www.cwa.gov.tw/rss/forecast/36_08.xml"),
+    ),
+    "southern": (
+        ("臺南市", "https://www.cwa.gov.tw/rss/forecast/36_13.xml"),
+        ("高雄市", "https://www.cwa.gov.tw/rss/forecast/36_02.xml"),
+    ),
+}
+
+# 園區 → 氣象降雨新聞查詢字串（Google News RSS）
+CWA_PARK_WEATHER_QUERIES: dict[str, str] = {
+    "hsinchu": "新竹 氣象署 降雨 OR 寶山 集水區 降雨 鋒面",
+    "central": "台中 氣象署 降雨 OR 鯉魚潭 德基 集水區 降雨 鋒面",
+    "southern": "台南 氣象署 降雨 OR 曾文水庫 集水區 降雨 梅雨 颱風",
+}
+CWA_PARK_WEATHER_MAX_ITEMS = 8
 
 PARK_LABEL = {
     "hsinchu": "新竹科學園區",
@@ -961,7 +982,12 @@ def fetch_cwa_outlook() -> tuple[list[dict], int, list[str], dict]:
     records: list[dict] = []
     dropped = 0
     errors: list[str] = []
-    raw_meta: dict[str, Any] = {"pages": [], "google_news": {}}
+    raw_meta: dict[str, Any] = {
+        "pages": [],
+        "county_rss": [],
+        "park_weather_news": {},
+        "google_news": {},
+    }
 
     for page_url in CWA_PAGES:
         body, err = http_fetch(page_url, timeout=15)
@@ -1031,6 +1057,76 @@ def fetch_cwa_outlook() -> tuple[list[dict], int, list[str], dict]:
                     continue
                 records.append(rec)
         raw_meta["pages"].append(entry)
+
+    # 各園區對應縣市之中央氣象署天氣預報 RSS（逐 feed 統計；單一 feed 失敗不影響其他 feed）
+    for park_id, feeds in CWA_COUNTY_RSS_BY_PARK.items():
+        for county_name, feed_url in feeds:
+            entry: dict[str, Any] = {
+                "park_id": park_id,
+                "county": county_name,
+                "url": feed_url,
+            }
+            body, err = http_fetch(feed_url, timeout=15)
+            if err or body is None:
+                errors.append(f"cwa_county_rss[{park_id}] {county_name}: {err}")
+                entry["error"] = err
+                raw_meta["county_rss"].append(entry)
+                continue
+            entry["bytes"] = len(body)
+            items = parse_rss_items(body) if body.lstrip()[:200].lower().startswith(
+                ("<?xml", "<rss", "<feed")
+            ) else []
+            entry["items_found"] = len(items)
+            added = 0
+            for idx, item in enumerate(items[:40]):
+                entry.setdefault("items", []).append(
+                    {"title": item["title"][:300], "pubDate_raw": item["pub_date_raw"]}
+                )
+                published = parse_published_at(item["pub_date_raw"])
+                title = strip_html(item["title"])
+                if published is None or not title:
+                    dropped += 1
+                    continue
+                url_item = (item["url"] or "").strip()
+                if not url_item:
+                    # 縣市預報 RSS 部分項目無 link，以 feed URL 加索引避免重複雜湊值
+                    url_item = f"{feed_url}#{idx}"
+                rec = make_record(
+                    park_id=park_id,
+                    source_type="cwa_outlook",
+                    source_name=f"中央氣象署縣市預報（{county_name}）",
+                    published_at=published,
+                    title=title,
+                    content=strip_html(item["description"])[:1000] or title,
+                    url=url_item,
+                    is_provisional=True,
+                )
+                ok, reason = validate_bulletin_record(rec)
+                if not ok:
+                    dropped += 1
+                    errors.append(
+                        f"cwa_county_rss[{park_id}] {county_name} dropped invalid: {reason}"
+                    )
+                    continue
+                records.append(rec)
+                added += 1
+            entry["records_added"] = added
+            raw_meta["county_rss"].append(entry)
+
+    # 各園區氣象降雨新聞（Google News RSS；429 等暫時性錯誤僅記錄，不中斷其他園區）
+    for park_id, query in CWA_PARK_WEATHER_QUERIES.items():
+        source_name = f"中央氣象署／氣象降雨新聞（{PARK_LABEL[park_id]}）"
+        g_records, g_dropped, g_errors, g_meta = fetch_google_news(
+            query,
+            park_id,
+            "cwa_outlook",
+            source_name,
+            CWA_PARK_WEATHER_MAX_ITEMS,
+        )
+        records.extend(g_records)
+        dropped += g_dropped
+        errors.extend(g_errors)
+        raw_meta["park_weather_news"][park_id] = g_meta
 
     # 補充：Google News 查詢（確保取得帶真實 published_at 的氣象展望訊息）
     g_records, g_dropped, g_errors, g_meta = fetch_google_news(
