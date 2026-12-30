@@ -1675,7 +1675,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .map-lbl-park-name { font-weight: 700; white-space: nowrap; }
   .map-lbl-park.sim-park-lbl {
     background: #fff5f5;
-    border-color: #b42318 !important;
     box-shadow: 0 1px 6px rgba(180,35,24,.28);
   }
   .map-lbl-res {
@@ -1830,7 +1829,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             <label><input type="checkbox" id="lyr-stations" checked /> CWA 測站（<span class="legend-dot" style="background:#1d5b9b;"></span>氣象／農業 <span class="legend-dot" style="background:#1b7a4f;"></span>雨量）</label>
 
             <div class="layer-sub-title">地圖標籤（Label）</div>
-            <label><input type="checkbox" id="lyr-lbl-parks" checked /> 科學園區名稱與風險分數</label>
+            <label><input type="checkbox" id="lyr-lbl-parks" checked /> 科學園區名稱與未來 14 天風險分數</label>
             <label><input type="checkbox" id="lyr-lbl-res" checked /> 顯示水庫名稱與蓄水率標籤</label>
             <label><input type="checkbox" id="lyr-lbl-stations" /> 顯示 CWA 測站名稱（預設關閉防擁擠）</label>
 
@@ -3983,7 +3982,8 @@ function parkLabelIcon(pid, shortPark, borderCol, score, isSim) {
   const safeScore = Math.min(25, Math.max(1, Math.round(Number(score) || 1)));
   const light = lightOf(safeScore);
   const scoreInk = safeScore >= 10 && safeScore < 15 ? '#111827' : '#fff';
-  const html = `<span class="map-lbl-park lbl-park-${escHtml(pid)}${isSim ? ' sim-park-lbl' : ''}" style="border-color:${escHtml(borderCol)};color:${escHtml(borderCol)};">` +
+  const nameInk = safeScore >= 10 && safeScore < 15 ? '#92400e' : light.color;
+  const html = `<span class="map-lbl-park lbl-park-${escHtml(pid)}${isSim ? ' sim-park-lbl' : ''}" style="border-color:${light.color};color:${nameInk};">` +
     `<span class="map-lbl-park-score" style="background:${light.color};color:${scoreInk};">${safeScore}/25</span>` +
     `<span class="map-lbl-park-name">${escHtml(shortPark)}</span></span>`;
   return L.divIcon({ className: 'map-lbl-wrap', html, iconSize: [0, 0], iconAnchor: [0, 0] });

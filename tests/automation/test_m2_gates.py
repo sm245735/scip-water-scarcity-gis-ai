@@ -650,6 +650,19 @@ class TestDashboardContract(unittest.TestCase):
         self.assertIn("riskOf(parkById[pid]).score", labels)
         self.assertIn("parkLabelIcon(pid, shortPark, col, liveScore, false)", labels)
 
+    def test_park_label_colors(self):
+        signature = "function parkLabelIcon(pid, shortPark, borderCol, score, isSim) {"
+        self.assertIn(signature, self.source)
+        body = self.source.split(signature, 1)[1].split("\n}", 1)[0]
+        self.assertIn("const light = lightOf(safeScore);", body)
+        self.assertIn("const nameInk = safeScore >= 10 && safeScore < 15 ? '#92400e' : light.color;", body)
+        self.assertIn("border-color:${light.color};color:${nameInk};", body)
+        self.assertNotIn("borderCol", body)
+        self.assertNotRegex(
+            self.source,
+            r"(?i)\.map-lbl-park\.sim-park-lbl\s*\{[^}]*border-color\s*:\s*#b42318\s*!\s*important",
+        )
+
     def test_park_risk_simulation_and_restore(self):
         sim = self.source.split("window.applySimToMap = function")[1].split("function syncSimToMap")[0]
         restore, update = sim.split("const storage = Number(simState.storage)")
