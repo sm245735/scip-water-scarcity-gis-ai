@@ -197,6 +197,70 @@ def _psql_json_obj(sql: str, timeout: int = 20) -> dict[str, Any]:
     return {}
 
 
+def query_park_water_usage() -> dict[str, Any]:
+    """只輸出最新月明細與各年摘要，離線建置時略過。"""
+    try:
+        data = _psql_json_obj("""
+            WITH latest AS (
+                SELECT max(period_month) AS period_month
+                FROM automation.nstc_park_water_usage WHERE usage_cmd IS NOT NULL
+            ), sites AS (
+                SELECT park_id, roc_year, ad_year, sub_park_name, is_main_site,
+                       avg(usage_cmd) AS site_avg, array_agg(month) AS months
+                FROM automation.nstc_park_water_usage WHERE usage_cmd IS NOT NULL
+                GROUP BY park_id, roc_year, ad_year, sub_park_name, is_main_site
+            )
+            SELECT json_build_object(
+                'current', (SELECT json_agg(r ORDER BY usage_cmd DESC NULLS LAST, sub_park_name)
+                            FROM automation.nstc_park_water_usage r JOIN latest USING (period_month)),
+                'sites', (SELECT json_agg(s ORDER BY ad_year) FROM sites s))
+        """)
+        current = data.get("current")
+        if not current:
+            return {}
+
+        def pct(amount, usage):
+            return round(amount / usage * 100, 2) if usage > 0 else None
+
+        parks = {}
+        for park in ("hsinchu", "central", "southern"):
+            rows = [r for r in current if r["park_id"] == park]
+            main = next((r for r in rows if r["is_main_site"]), {})
+            total = sum((r["usage_cmd"] or 0 for r in rows), 0.0)
+            reclaimed = sum((r["reclaimed_cmd"] or 0 for r in rows), 0.0)
+            main_cmd = float(main.get("usage_cmd") or 0)
+            main_water = float(main.get("reclaimed_cmd") or 0)
+            years = {}
+            for site in data["sites"]:
+                if site["park_id"] != park:
+                    continue
+                year = years.setdefault(site["ad_year"], dict(
+                    roc_year=site["roc_year"], ad_year=site["ad_year"], months=set(),
+                    total_avg_cmd=0.0, main_avg_cmd=0.0))
+                year["months"].update(site["months"])
+                year["total_avg_cmd"] += site["site_avg"]
+                if site["is_main_site"]:
+                    year["main_avg_cmd"] += site["site_avg"]
+            for year in years.values():
+                year["months"] = len(year["months"])
+            parks[park] = dict(
+                latest_total_cmd=total, latest_main_cmd=main_cmd, main_site_name=main.get("sub_park_name"),
+                latest_reclaimed_cmd=reclaimed, latest_reclaimed_pct=pct(reclaimed, total),
+                main_reclaimed_cmd=main_water, main_reclaimed_pct=pct(main_water, main_cmd),
+                reclaimed_note=next((r["reclaimed_note"] for r in rows if r["reclaimed_note"]), None),
+                sub_parks=[{k: r[k] for k in ("sub_park_name", "is_main_site", "usage_cmd", "reclaimed_cmd")}
+                           for r in rows], yearly_avg=list(years.values()))
+        first = current[0]
+        total = sum(p["latest_total_cmd"] for p in parks.values())
+        reclaimed = sum(p["latest_reclaimed_cmd"] for p in parks.values())
+        return dict(source_url=first["source_url"], release_date=first["release_date"],
+                    latest_period=first["period_month"], latest_roc_label=f"{first['roc_year']}年{first['month']}月",
+                    total_cmd=total, total_main_cmd=sum(p["latest_main_cmd"] for p in parks.values()),
+                    total_reclaimed_cmd=reclaimed, total_reclaimed_pct=pct(reclaimed, total), by_park=parks)
+    except Exception:
+        return {}
+
+
 def query_model_registry() -> dict[str, list[dict[str, Any]]]:
     """唯讀 risk.model_registry；依 park_id 分組、horizon ASC。失敗靜默回空字典。"""
     sql = """
@@ -864,6 +928,23 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .warn-date { font-variant-numeric: tabular-nums; font-weight: 700; white-space: nowrap; }
   .warn-title { color: var(--muted); line-height: 1.45; }
   .empty-note { font-size: 11.5px; color: var(--muted); padding: 6px 0; }
+
+  /* ---------- 園區官方日用水量（國科會 G-1 用水量表） ---------- */
+  .water-usage-card { border-left: 3px solid var(--accent); }
+  .water-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+  .water-card-title { margin-bottom: 0; flex: 1 1 auto; min-width: 0; }
+  .water-tbl-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .water-tbl { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 0; }
+  .water-tbl th { background: #f4f6f9; font-size: 11px; color: var(--muted); font-weight: 700; text-align: left; white-space: nowrap; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); }
+  .water-tbl th.num { text-align: right; padding-right: 0; }
+  .water-tbl td { padding: 5px 8px 5px 0; border-bottom: 1px dashed #eef0f4; white-space: nowrap; }
+  .water-tbl td.num { text-align: right; font-variant-numeric: tabular-nums; padding-right: 0; }
+  .water-tbl tr.water-total td { font-weight: 800; border-bottom: 0; border-top: 1px solid var(--line); }
+  .water-reclaim-line { font-size: 12.5px; font-weight: 700; margin-top: 9px; line-height: 1.6; }
+  .water-reclaim-note { font-size: 11px; color: var(--muted); margin-top: 3px; line-height: 1.55; overflow-wrap: anywhere; }
+  .water-trend-line { font-size: 12px; color: var(--muted); margin-top: 7px; line-height: 1.75; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .water-src-line { font-size: 11px; color: var(--muted); margin-top: 7px; padding-top: 5px; border-top: 1px dashed var(--line); line-height: 1.7; overflow-wrap: anywhere; }
+  .water-src-line a { color: var(--accent); font-weight: 700; }
 
   /* ---------- 純離線互動 SVG 時序圖（v3，零外部依賴） ---------- */
   .chart-mode-row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 7px; }
@@ -2298,7 +2379,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <div class="admin-head">
           <div>
             <h2>🗄️ 資料表瀏覽（唯讀）</h2>
-            <p class="admin-sub">免連線工具直接檢視自動化、風險矩陣與唯讀保護區共 16 張 PostgreSQL 資料表</p>
+            <p class="admin-sub">免連線工具直接檢視自動化、風險矩陣與唯讀保護區共 <span id="db-table-count-label">17</span> 張 PostgreSQL 資料表</p>
           </div>
           <button type="button" class="btn-secondary" id="db-refresh">🔄 重新整理</button>
         </div>
@@ -2603,6 +2684,147 @@ function riskOf(park) {
     sourceUrl: null, sourcePublishedAt: null, scoreDate: null,
     scorerModel: null, probModelVersion: null
   };
+}
+
+/* ---------- 園區官方日用水量（國科會 G-1 用水量表） ---------- */
+/* CMD → 「XX.XX 萬」；null / undefined / 非數值回「—」 */
+function fmtWanCmd(cmd) {
+  if (cmd === null || cmd === undefined || cmd === '' || isNaN(Number(cmd))) return '—';
+  return (Number(cmd) / 10000).toFixed(2) + ' 萬';
+}
+/* CMD → 千分位整數字串 */
+function fmtCmdInt(cmd) {
+  if (cmd === null || cmd === undefined || cmd === '' || isNaN(Number(cmd))) return '—';
+  return Math.round(Number(cmd)).toLocaleString('en-US');
+}
+/* 百分比（已為百分比數值時補 %） */
+function fmtPctVal(v) {
+  if (v === null || v === undefined || v === '' || isNaN(Number(v))) return '—';
+  return Number(v).toFixed(2) + '%';
+}
+/* 取 D.park_water_usage；空物件或無 by_park 時回 null（呼叫端自行隱藏卡片） */
+function parkWaterUsage() {
+  const pw = (typeof D !== 'undefined' && D) ? (D.park_water_usage || {}) : {};
+  if (!pw || !pw.by_park || typeof pw.by_park !== 'object') return null;
+  if (!Object.keys(pw.by_park).length) return null;
+  return pw;
+}
+/* 卡片底部來源列（URL 經 safeUrl 檢查、錨點經 escHtml 跳脫） */
+function parkWaterSrcHtml(pw) {
+  const u = safeUrl(pw && pw.source_url);
+  const label = '國科會統計資料庫 G-1 用水量表 ↗';
+  const link = u
+    ? `<a href="${escHtml(u)}" target="_blank" rel="noopener noreferrer">${label}</a>`
+    : escHtml(label.replace(' ↗', ''));
+  const rel = (pw && pw.release_date) ? `｜發行日：${escHtml(pw.release_date)}` : '';
+  return `資料來源：${link}${rel}｜每日排程同步`;
+}
+
+/* 全臺總覽：三大科學園區官方日用水量對照卡 */
+function parkWaterCardAllHtml() {
+  const pw = parkWaterUsage();
+  if (!pw) return '';
+  const defs = [
+    { id: 'hsinchu', name: '竹科' },
+    { id: 'central', name: '中科' },
+    { id: 'southern', name: '南科' }
+  ];
+  const rows = [];
+  let sumMain = 0, sumTotal = 0, sumRec = 0, hasMain = false, hasTotal = false;
+  for (const d of defs) {
+    const pk = pw.by_park[d.id];
+    if (!pk) {
+      rows.push(`<tr><td>${escHtml(d.name)}</td><td class="num">—</td><td class="num">—</td><td class="num">—</td></tr>`);
+      continue;
+    }
+    const main = Number(pk.latest_main_cmd);
+    const total = Number(pk.latest_total_cmd);
+    const rec = Number(pk.latest_reclaimed_cmd);
+    if (!isNaN(main)) { sumMain += main; hasMain = true; }
+    if (!isNaN(total)) { sumTotal += total; hasTotal = true; }
+    if (!isNaN(rec)) sumRec += rec;
+    rows.push(`<tr>
+      <td>${escHtml(d.name)}</td>
+      <td class="num">${escHtml(fmtWanCmd(pk.latest_main_cmd))}</td>
+      <td class="num">${escHtml(fmtWanCmd(pk.latest_total_cmd))}</td>
+      <td class="num">${escHtml(fmtPctVal(pk.latest_reclaimed_pct))}</td>
+    </tr>`);
+  }
+  const totalPct = (hasTotal && sumTotal > 0) ? (sumRec / sumTotal * 100).toFixed(2) + '%' : '—';
+  const totalRow = `<tr class="water-total">
+    <td>合計</td>
+    <td class="num">${hasMain ? escHtml(fmtWanCmd(sumMain)) : '—'}</td>
+    <td class="num">${hasTotal ? escHtml(fmtWanCmd(sumTotal)) : '—'}</td>
+    <td class="num">${escHtml(totalPct)}</td>
+  </tr>`;
+  return `<div class="sub-card water-usage-card">
+    <div class="water-card-head">
+      <div class="sub-title water-card-title">💧 三大科學園區官方日用水量</div>
+      <span class="badge b-accent">${escHtml(pw.latest_roc_label || '—')}</span>
+      ${tipIcon('單位 CMD＝公噸/日。此為實際日用水量（含再生水），與水利署核定計畫上限（三區合計約 131 萬 CMD）不同；X 基地重複列已排除。')}
+    </div>
+    <div class="water-tbl-wrap">
+      <table class="water-tbl">
+        <thead><tr><th>園區</th><th class="num">主基地（萬噸/日）</th><th class="num">全轄區（萬噸/日）</th><th class="num">再生水占比</th></tr></thead>
+        <tbody>${rows.join('')}${totalRow}</tbody>
+      </table>
+    </div>
+    <div class="water-src-line">${parkWaterSrcHtml(pw)}</div>
+  </div>`;
+}
+
+/* 單一園區：官方日用水量與再生水結構卡 */
+function parkWaterCardSingleHtml(parkId) {
+  const pw = parkWaterUsage();
+  if (!pw) return '';
+  const pk = pw.by_park[parkId];
+  if (!pk) return '';
+  const mainName = pk.main_site_name || '主基地';
+
+  let reclaimLine = '';
+  const rec = pk.latest_reclaimed_cmd;
+  if (rec !== null && rec !== undefined && rec !== '' && !isNaN(Number(rec))) {
+    let t = `再生水：${escHtml(fmtCmdInt(rec))} CMD（占全轄 ${escHtml(fmtPctVal(pk.latest_reclaimed_pct))}`;
+    const mrec = Number(pk.main_reclaimed_cmd);
+    if (!isNaN(mrec) && mrec > 0) t += `；主基地 ${escHtml(fmtPctVal(pk.main_reclaimed_pct))}`;
+    t += '）';
+    reclaimLine = `<div class="water-reclaim-line">${t}</div>`;
+  }
+
+  const note = pk.reclaimed_note
+    ? `<div class="water-reclaim-note">官方註記：${escHtml(pk.reclaimed_note)}</div>` : '';
+
+  const ya = Array.isArray(pk.yearly_avg)
+    ? pk.yearly_avg.slice().sort((a, b) => (Number(a.ad_year) || 0) - (Number(b.ad_year) || 0))
+    : [];
+  const trend = ya.map(y => {
+    const m = Number(y.months) || 0;
+    const suffix = (m > 0 && m < 12) ? `(1–${m}月)` : '';
+    return `${escHtml(y.roc_year)}年${suffix} ${escHtml(fmtWanCmd(y.total_avg_cmd))}`;
+  }).join(' → ');
+  const trendLine = trend ? `<div class="water-trend-line">歷年全轄日均：${trend}</div>` : '';
+
+  return `<div class="sub-card water-usage-card">
+    <div class="water-card-head">
+      <div class="sub-title water-card-title">💧 官方日用水量與再生水結構</div>
+      <span class="badge b-accent">${escHtml(pw.latest_roc_label || '—')}</span>
+      ${tipIcon('單位 CMD＝公噸/日。此為實際日用水量（含再生水），與水利署核定計畫上限（三區合計約 131 萬 CMD）不同；X 基地重複列已排除。')}
+    </div>
+    <div class="kv-grid">
+      <div class="kv">
+        <span class="kv-k">全轄區日均</span>
+        <span class="kv-v">${escHtml(fmtWanCmd(pk.latest_total_cmd))} CMD<br/><span class="kv-sub">${escHtml(fmtCmdInt(pk.latest_total_cmd))} CMD</span></span>
+      </div>
+      <div class="kv">
+        <span class="kv-k">主基地（${escHtml(mainName)}）</span>
+        <span class="kv-v">${escHtml(fmtWanCmd(pk.latest_main_cmd))} CMD<br/><span class="kv-sub">${escHtml(fmtCmdInt(pk.latest_main_cmd))} CMD</span></span>
+      </div>
+    </div>
+    ${reclaimLine}
+    ${note}
+    ${trendLine}
+    <div class="water-src-line">${parkWaterSrcHtml(pw)}</div>
+  </div>`;
 }
 
 function buildMatrix(hits, simCell) {
@@ -3497,7 +3719,8 @@ function renderPanel(parkId) {
         <tbody>${peTable}</tbody>
       </table>
       </div>
-    </div>` : ''}`;
+    </div>` : ''}
+    ${isAll ? parkWaterCardAllHtml() : parkWaterCardSingleHtml(parkId)}`;
   const fallbackParks = risks.filter(r => r.fallback).map(r => escHtml(r.park.park_name)).join('、');
   document.getElementById('risk-note').innerHTML =
     `縱軸 L 由底層精準機率 P(E) 映射；橫軸 I 由 MiniMax M4（mcode）對齊經濟部旱災計畫五級燈號評分（附 GPT-6.3 Astra 30 筆盲測抽檢）。`
@@ -4067,7 +4290,17 @@ if (hasLeaflet) {
         const bounds = parkBoundsById[p.park_id] ||= L.latLngBounds([]);
         bounds.extend(lyr.getBounds());
       }
-      lyr.bindPopup(`<strong>${p.name}</strong><br/>面積：約 ${p.area_km2} km²<br/>來源：${p.source}`);
+      /* 批次 5：園區多邊形彈窗補官方日用水量（G-1 用水量表） */
+      const pwAll = (typeof D !== 'undefined' && D) ? (D.park_water_usage || {}) : {};
+      const pkW = (pwAll.by_park || {})[p.park_id] || null;
+      let waterPop = '';
+      if (pkW) {
+        const wSrc = safeUrl(pwAll.source_url);
+        const wPct = fmtPctVal(pkW.latest_reclaimed_pct);
+        waterPop = `<br/>日用水量（${escHtml(pwAll.latest_roc_label || '—')}）：全轄 <strong>${escHtml(fmtWanCmd(pkW.latest_total_cmd))} CMD</strong>／主基地 ${escHtml(fmtWanCmd(pkW.latest_main_cmd))} CMD（再生水 ${escHtml(wPct)}）`
+          + (wSrc ? `<br/><a href="${escHtml(wSrc)}" target="_blank" rel="noopener noreferrer">國科會 G-1 用水量表 ↗</a>` : '');
+      }
+      lyr.bindPopup(`<strong>${p.name}</strong><br/>面積：約 ${p.area_km2} km²<br/>來源：${p.source}${waterPop}`);
       lyr.on('click', () => selectPark(p.park_id));
       // 批次 4：保存原始實測配色與園區 id，供模擬器即時重塗／還原
       lyr._park_id = p.park_id;
@@ -6320,6 +6553,8 @@ function renderDbCatalog() {
   const host = adminById('db-catalog');
   if (!host) return;
   if (!dbTables.length) { host.innerHTML = '<p class="note">尚未載入資料表目錄。</p>'; return; }
+  const cntLbl = adminById('db-table-count-label');
+  if (cntLbl) cntLbl.textContent = String(dbTables.length);
   const groups = {};
   dbTables.forEach(function (t) {
     const g = (t && t.group) ? String(t.group) : '其他';
@@ -6635,6 +6870,7 @@ def main() -> int:
         "park_anchors": park_anchors,
         "model_meta": build_model_meta(),
         "recent_warnings_by_park": query_recent_warnings(),
+        "park_water_usage": query_park_water_usage(),
         "db_meta": query_latest_risk_and_oni(),
         # ---- M2 真實資料庫串接 ----
         "model_registry_by_park": model_registry,

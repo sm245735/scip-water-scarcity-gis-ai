@@ -119,7 +119,7 @@ class AdminTests(unittest.TestCase):
         self.sql.assert_not_called()
 
     def test_whitelist(self):
-        self.assertEqual(len(admin.DB_BROWSER_TABLES), 16)
+        self.assertEqual(len(admin.DB_BROWSER_TABLES), 17)
         for name in ("auth.users", "auth.sessions", "pg_catalog.pg_authid",
                      "public.reservoirs; DROP TABLE x", "public.reservoirs' OR true --"):
             self.assertEqual(self.route("/api/admin/db/table?name=" + quote(name))[0], 400)

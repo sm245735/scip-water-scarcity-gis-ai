@@ -689,6 +689,10 @@ def _crawl_job(row: dict, detail: bool = False) -> dict:
         summary = (f"每日管線：{passed}/{len(steps)} 步驟正常"
                    f"｜最新基準日 {risk.get('latest_score_date') or '未知'}"
                    f"｜更新 {risk.get('rows_upserted', count)} 筆風險分")
+    elif action == "fetch_nstc_water_usage":
+        lp = data.get("latest_period") or "未知"
+        rel = data.get("release_date") or "未知"
+        summary = f"國科會園區用水同步 {count} 列｜最新 {lp}（發行 {rel}）"
     elif action == "fetch_bao2_wra":
         summary = (f"{data.get('key_reservoirs_upserted', count)} 座水庫／"
                    f"寶二 {data.get('obs_date') or '未知'} 蓄水率 ")
@@ -760,6 +764,7 @@ DB_BROWSER_TABLES = {
         "枯旱預警", "自動化即時", "水利署歷史枯旱預警通報", "warning_date", "id"),
     "automation.bao2_reservoir_weekly_ref": _table(
         "寶二週基準", "自動化即時", "CQD 寶二週蓄水基準", "obs_date", "obs_date"),
+    "automation.nstc_park_water_usage": _table("園區用水", "自動化即時", "國科會 G-1 三大科學園區逐月用水量", "period_month", "park_id", "sub_park_name", "period_month"),
     "automation.crawl_runs": _table(
         "執行紀錄", "自動化即時", "自動化爬蟲執行紀錄", "started_at", "run_id"),
     "risk.matrix_5x5_daily": _table(

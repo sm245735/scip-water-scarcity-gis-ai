@@ -156,3 +156,22 @@ CREATE TABLE IF NOT EXISTS automation.wra_reservoir_official_backfill (
     PRIMARY KEY (obs_date, station_no)
 );
 CREATE INDEX IF NOT EXISTS idx_wra_backfill_res_date ON automation.wra_reservoir_official_backfill (reservoir_id, obs_date);
+
+CREATE TABLE IF NOT EXISTS automation.nstc_park_water_usage (
+    park_id TEXT NOT NULL CHECK (park_id IN ('hsinchu','central','southern')),
+    park_group TEXT NOT NULL,
+    sub_park_name TEXT NOT NULL,
+    is_main_site BOOLEAN NOT NULL DEFAULT FALSE,
+    roc_year INT NOT NULL,
+    ad_year INT NOT NULL,
+    month INT NOT NULL CHECK (month BETWEEN 1 AND 12),
+    period_month DATE NOT NULL,
+    usage_cmd DOUBLE PRECISION,
+    reclaimed_cmd DOUBLE PRECISION,
+    reclaimed_note TEXT,
+    release_date DATE,
+    source_url TEXT NOT NULL,
+    fetched_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (park_id, sub_park_name, period_month)
+);
+CREATE INDEX IF NOT EXISTS idx_nstc_water_park_period ON automation.nstc_park_water_usage (park_id, period_month DESC);

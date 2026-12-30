@@ -39,7 +39,7 @@ STEP_TIMEOUT_SEC = 900
 PSQL_TIMEOUT_SEC = 60
 OUTPUT_TAIL_CHARS = 400
 
-FETCH_STEPS = ("fetch_bao2_wra", "fetch_noaa_oni", "fetch_news_bulletins")
+FETCH_STEPS = ("fetch_bao2_wra", "fetch_noaa_oni", "fetch_news_bulletins", "fetch_nstc_water_usage")
 
 _SECRET_RE = re.compile(r"(password\s*[=:]\s*)(\S+)", re.IGNORECASE)
 
@@ -308,6 +308,7 @@ def main() -> int:
     bao2_cmd = [sys.executable, str(HERE / "fetch_bao2_wra.py")]
     oni_cmd = [sys.executable, str(HERE / "fetch_noaa_oni.py")]
     news_cmd = [sys.executable, str(HERE / "fetch_news_bulletins.py"), "--live"]
+    water_cmd = [sys.executable, str(HERE / "fetch_nstc_water_usage.py")]
     matrix_cmd = [
         sys.executable,
         str(HERE / "score_matrix_5x5.py"),
@@ -318,6 +319,7 @@ def main() -> int:
         bao2_cmd.append("--dry-run")
         oni_cmd.append("--dry-run")
         news_cmd.append("--dry-run")
+        water_cmd.append("--dry-run")
         # score_matrix_5x5.py 沒有 --dry-run，其旗標皆會寫入 DB：
         # dry-run 模式下僅做參數／載入檢查（無旗標 → 印出說明並正常結束），不做任何 DB 寫入。
         matrix_cmd = [sys.executable, str(HERE / "score_matrix_5x5.py")]
@@ -325,6 +327,7 @@ def main() -> int:
     steps.append(run_step("fetch_bao2_wra", bao2_cmd))
     steps.append(run_step("fetch_noaa_oni", oni_cmd))
     steps.append(run_step("fetch_news_bulletins", news_cmd))
+    steps.append(run_step("fetch_nstc_water_usage", water_cmd))
     steps.append(run_step("score_matrix_5x5", matrix_cmd))
 
     risk_summary, risk_step = _run_risk_scores(args.dry_run)
