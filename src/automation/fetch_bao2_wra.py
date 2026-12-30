@@ -10,7 +10,7 @@
 必要 Header：
     apikey : 公開 API 金鑰（水利署官方文件提供）
     Referer: https://fhy.wra.gov.tw/fhyv2/monitor/reservoir
-寶二水庫 StationNo == "10405"。
+寶二水庫 StationNo == "10405"。同批資料另同步八站至 automation.wra_reservoir_official_backfill。
 
 【重要限制】2026 年中官方改版後，僅提供「即時」與「昨日日報」兩種查詢，
 已無任意歷史日期查詢介面。因此本程式每次執行最多取得 1～2 個最新觀測點，
@@ -40,6 +40,11 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+
+if __package__:
+    from .fetch_wra_official_backfill import STATIONS, qc_flag_of, to_float
+else:
+    from fetch_wra_official_backfill import STATIONS, qc_flag_of, to_float
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DAILY_URL = "https://fhy.wra.gov.tw/OpenApiv3/v2/Reservoir/Daily"
@@ -134,6 +139,10 @@ def parse_bao2(row: dict) -> dict | None:
     """由單筆 API 紀錄解析成 DB 欄位；缺少 StationNo/Time 時回傳 None。"""
     if str(row.get("StationNo", "")).strip() != BAO2_STATION:
         return None
+    return _parse_station(row, BAO2_STATION, BAO2_NAME)
+
+
+def _parse_station(row: dict, station: str, name: str) -> dict | None:
     raw_time = str(row.get("Time") or "").strip()
     if len(raw_time) < 10:
         return None
@@ -148,8 +157,8 @@ def parse_bao2(row: dict) -> dict | None:
     water_level = pick("WaterLevel", "WaterLevelElevation", "Elevation", "WaterLevelM")
     return {
         "obs_date": obs_date,
-        "station_no": BAO2_STATION,
-        "reservoir_name": BAO2_NAME,
+        "station_no": station,
+        "reservoir_name": name,
         "water_level": water_level,
         "effective_storage": pick("EffectiveStorage"),
         "effective_capacity": pick("EffectiveCapacity"),
@@ -160,6 +169,53 @@ def parse_bao2(row: dict) -> dict | None:
         "raw_obs_time": raw_time,
         "source": "WRA_FHY_OpenApiv3_Reservoir_Daily",
     }
+
+
+def parse_key_reservoirs(rows: list[dict], source: str) -> list[dict]:
+    latest = {}
+    for row in rows:
+        station = str(row.get("StationNo", "")).strip()
+        if station not in STATIONS:
+            continue
+        rid, name = STATIONS[station]
+        rec = _parse_station(row, station, name)
+        if not rec:
+            continue
+        try:
+            dt.date.fromisoformat(rec["obs_date"])
+        except ValueError:
+            continue
+        if station in latest and latest[station]["raw_obs_time"] >= rec["raw_obs_time"]:
+            continue
+        rate = to_float(rec["storage_rate"])
+        latest[station] = {
+            "obs_date": rec["obs_date"], "station_no": station,
+            "reservoir_id": rid, "reservoir_name": name, "raw_obs_time": rec["raw_obs_time"],
+            "water_level_m": to_float(rec["water_level"]),
+            "effective_storage": to_float(rec["effective_storage"]),
+            "storage_rate_pct": rate, "basin_rainfall_mm": to_float(rec["rainfall"]),
+            "inflow_total": to_float(rec["inflow"]), "outflow_total": to_float(rec["outflow"]),
+            "qc_flag": qc_flag_of(rate), "backfill_reason": "daily_auto_sync", "source": source,
+        }
+    return list(latest.values())
+
+
+def upsert_key_reservoirs(records: list[dict]) -> int:
+    if not records:
+        return 0
+    columns = ("obs_date", "station_no", "reservoir_id", "reservoir_name", "raw_obs_time",
+               "water_level_m", "effective_storage", "storage_rate_pct", "basin_rainfall_mm",
+               "inflow_total", "outflow_total", "qc_flag", "backfill_reason", "source")
+    updates = ", ".join(f"{col}=EXCLUDED.{col}" for col in columns[2:])
+    payload = sql_lit(json.dumps(records, ensure_ascii=False, allow_nan=False))
+    table = "automation.wra_reservoir_official_backfill"
+    fields = ", ".join(columns)
+    run_psql(
+        f"INSERT INTO {table} ({fields}, fetched_at) "
+        f"SELECT {fields}, now() FROM jsonb_populate_recordset(NULL::{table}, {payload}::jsonb) "
+        f"ON CONFLICT (obs_date, station_no) DO UPDATE SET {updates}, fetched_at=now();"
+    )
+    return len(records)
 
 
 def save_raw_copy(payload, url: str, status: int) -> Path:
@@ -258,7 +314,9 @@ def main(argv: list[str] | None = None) -> int:
     if rec is None:
         print("[bao2] 所有來源都無法取得寶二水庫紀錄", file=sys.stderr)
         if not args.dry_run:
-            record_crawl_run(0, {"attempts": attempts, "error": "no_bao2_record"}, status="failed")
+            record_crawl_run(0, {"attempts": attempts, "error": "no_bao2_record",
+                                 "key_reservoirs_upserted": 0, "key_reservoir_latest_dates": {}},
+                             status="failed")
         return 1
 
     print(f"[bao2] obs_date={rec['obs_date']} 蓄水率={rec['storage_rate']} "
@@ -267,7 +325,10 @@ def main(argv: list[str] | None = None) -> int:
     if raw_path:
         print(f"[bao2] 原始 JSON 副本：{raw_path}")
 
+    records = parse_key_reservoirs(rows, rec["source"])
     details = {
+        "key_reservoirs_upserted": 0,
+        "key_reservoir_latest_dates": {r["station_no"]: r["obs_date"] for r in records},
         "obs_date": rec["obs_date"],
         "storage_rate": rec["storage_rate"],
         "effective_storage": rec["effective_storage"],
@@ -283,6 +344,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     upsert_daily(rec)
+    try:
+        details["key_reservoirs_upserted"] = upsert_key_reservoirs(records)
+    except Exception:
+        details["error"] = "key_reservoir_sync_failed"
+        record_crawl_run(1, details, status="partial")
+        raise
     record_crawl_run(1, details)
     print("[bao2] 寫入 automation.bao2_reservoir_daily upsert=1，並記錄 automation.crawl_runs")
     return 0

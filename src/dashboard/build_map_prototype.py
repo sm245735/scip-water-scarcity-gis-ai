@@ -1423,6 +1423,135 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     .map-sim-banner { max-width: calc(100% - 20px); font-size: 12px; padding: 6px 12px; }
   }
 
+  /* ===== 批次 5：背景任務來源篩選 + 資料表瀏覽（唯讀） ===== */
+  .job-source-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 8px 0 10px;
+  }
+  .job-source-filters .jsf-btn {
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--muted);
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 4px 12px;
+    cursor: pointer;
+  }
+  .job-source-filters .jsf-btn:hover { border-color: #c9a2a8; color: var(--accent); }
+  .job-source-filters .jsf-btn.active {
+    background: #8b1e2d;
+    border-color: #8b1e2d;
+    color: #fff;
+  }
+  .badge.b-job-sched { background: #e8f0fa; color: var(--blue); border: 1px solid #c9dcf3; }
+  .badge.b-job-manual { background: #f1efec; color: #6b6259; border: 1px solid #e2ddd6; }
+
+  .db-group { margin-top: 12px; }
+  .db-group h4 {
+    margin: 0 0 6px;
+    font-size: 12px;
+    font-weight: 800;
+    color: var(--accent);
+    letter-spacing: .02em;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .db-group-count { font-size: 10.5px; font-weight: 600; color: var(--muted); }
+  .db-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(212px, 1fr)); gap: 8px; }
+  .db-card {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    text-align: left;
+    font-family: inherit;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-left: 3px solid #dfe4ea;
+    border-radius: 8px;
+    padding: 8px 10px;
+    cursor: pointer;
+  }
+  .db-card:hover { border-color: #c9a2a8; border-left-color: #8b1e2d; background: #fdfafb; }
+  .db-card.active {
+    border-color: #8b1e2d;
+    border-left-color: #8b1e2d;
+    background: #fbf5f6;
+    box-shadow: 0 0 0 1px rgba(139, 30, 45, .12);
+  }
+  .db-card-label { font-size: 12.5px; font-weight: 700; color: var(--ink); }
+  .db-card-name {
+    font-size: 10.5px;
+    color: var(--muted);
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+    word-break: break-all;
+  }
+  .db-card-meta { font-size: 10.5px; color: var(--muted); }
+  .db-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    margin: 8px 0 10px;
+  }
+  .db-toolbar input[type="search"],
+  .db-toolbar select {
+    font-family: inherit;
+    font-size: 12px;
+    padding: 5px 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: #fff;
+    color: var(--ink);
+  }
+  .db-toolbar input[type="search"] { min-width: 220px; flex: 1 1 220px; }
+  .db-table { min-width: 900px; }
+  .db-table th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+  .db-table th.sortable:hover { background: #eceff3; color: var(--accent); }
+  .db-sort-arrow { font-size: 10px; }
+  .db-table td { white-space: nowrap; }
+  .db-cell-btn {
+    font-family: inherit;
+    font-size: 11.5px;
+    color: var(--ink);
+    background: transparent;
+    border: 1px dashed transparent;
+    border-radius: 4px;
+    padding: 1px 4px;
+    cursor: pointer;
+    max-width: 320px;
+    display: inline-block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
+    text-align: left;
+  }
+  .db-cell-btn:hover { border-color: #c9a2a8; background: #fdf6f7; }
+  .db-pagination {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    justify-content: center;
+    margin-top: 10px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .db-pagination .btn-secondary:disabled { opacity: .5; cursor: not-allowed; }
+  .modal-card.db-cell-card { width: min(720px, 100%); }
+  .modal-card.db-cell-card pre { max-height: 52vh; }
+
+  @media (max-width: 768px) {
+    .db-grid { grid-template-columns: 1fr; }
+    .db-toolbar input[type="search"] { min-width: 0; width: 100%; flex: 1 1 100%; }
+    .db-toolbar .btn-secondary, .db-toolbar select { flex: 1 1 auto; }
+    .db-pagination { flex-wrap: wrap; }
+  }
+
   /* ---------- 使用者身分 / RBAC / 內嵌彈窗（Batch 4） ---------- */
   .user-chip {
     display: inline-flex;
@@ -1651,6 +1780,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <button type="button" class="sb-item" data-view="admin-models"><span class="sb-ico">🛠️</span><span class="sb-label">模型訓練與管理</span></button>
         <button type="button" class="sb-item" data-view="admin-ops"><span class="sb-ico">⚙️</span><span class="sb-label">資料管線與稽核</span></button>
         <button type="button" class="sb-item" data-view="admin-users" id="sb-item-users" hidden><span class="sb-ico">👥</span><span class="sb-label">使用者管理</span></button>
+        <button type="button" class="sb-item" data-view="admin-db"><span class="sb-ico">🗄️</span><span class="sb-label">資料表瀏覽</span></button>
       </div>
 
       <div class="sb-group-title">深度分析</div>
@@ -2071,10 +2201,15 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <div class="admin-card admin-card-wide">
           <h3>背景任務歷史佇列（最新 50 筆）</h3>
           <p class="note">點選任一任務列即可於下方檢視該任務的完整日誌。</p>
+          <div class="job-source-filters" id="job-source-filters">
+            <button type="button" class="jsf-btn active" data-job-source="all">全部</button>
+            <button type="button" class="jsf-btn" data-job-source="scheduler">🤖 自動排程</button>
+            <button type="button" class="jsf-btn" data-job-source="manual">🖱️ 手動觸發</button>
+          </div>
           <div class="admin-table-wrap">
             <table class="admin-table">
               <thead>
-                <tr><th>任務 ID</th><th>動作</th><th>狀態</th><th>開始時間</th><th>結束時間</th><th>耗時</th><th>摘要</th></tr>
+                <tr><th>來源</th><th>任務 ID</th><th>動作</th><th>狀態</th><th>開始時間</th><th>結束時間</th><th>耗時</th><th>摘要</th></tr>
               </thead>
               <tbody id="admin-jobs-tbody"></tbody>
             </table>
@@ -2159,8 +2294,64 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           </div>
         </div>
       </div>
+
+      <div class="view-pane admin-page" id="view-admin-db" hidden>
+        <div class="admin-head">
+          <div>
+            <h2>🗄️ 資料表瀏覽（唯讀）</h2>
+            <p class="admin-sub">免連線工具直接檢視自動化、風險矩陣與唯讀保護區共 16 張 PostgreSQL 資料表</p>
+          </div>
+          <button type="button" class="btn-secondary" id="db-refresh">🔄 重新整理</button>
+        </div>
+
+        <div class="msg-box" id="db-msg"></div>
+        <div class="offline-note" id="db-offline-note">離線預覽模式無法即時查詢 PostgreSQL，請開啟 Docker 後台後使用。</div>
+
+        <div class="admin-card admin-card-wide">
+          <h3>資料表目錄</h3>
+          <p class="note">依功能分組列出可查詢的資料表；點選任一卡片即可檢視其內容（唯讀）。</p>
+          <div id="db-catalog"></div>
+        </div>
+
+        <div class="admin-card admin-card-wide">
+          <h3 id="db-table-title">尚未選擇資料表</h3>
+          <p class="note" id="db-table-desc">請先於上方目錄點選一張資料表。</p>
+          <div class="db-toolbar" id="db-toolbar">
+            <input type="search" id="db-search-input" placeholder="關鍵字搜尋（僅作用於本表）" />
+            <button type="button" class="btn-secondary" id="db-search-btn">🔍 搜尋</button>
+            <button type="button" class="btn-secondary" id="db-clear-btn">✖ 清除</button>
+            <select id="db-page-size">
+              <option value="25">每頁 25 筆</option>
+              <option value="50">每頁 50 筆</option>
+              <option value="100">每頁 100 筆</option>
+            </select>
+            <button type="button" class="btn-secondary" id="db-export-csv">📥 匯出本頁 CSV</button>
+          </div>
+          <div class="admin-table-wrap">
+            <table class="admin-table db-table">
+              <thead id="db-thead"></thead>
+              <tbody id="db-tbody"></tbody>
+            </table>
+          </div>
+          <div class="db-pagination" id="db-pagination">
+            <button type="button" class="btn-secondary" id="db-prev">← 上一頁</button>
+            <span id="db-page-info">第 1 / 1 頁（共 0 筆）</span>
+            <button type="button" class="btn-secondary" id="db-next">下一頁 →</button>
+          </div>
+        </div>
+      </div>
     </div><!-- /.view-stage -->
   </div><!-- /.shell -->
+<div class="modal-backdrop" id="db-cell-modal" hidden>
+  <div class="modal-card db-cell-card" role="dialog" aria-modal="true" aria-labelledby="db-cell-title">
+    <h3 id="db-cell-title">🔎 儲存格內容</h3>
+    <p class="note">唯讀檢視（內容無法編輯）。點擊背景或按 Esc 可關閉。</p>
+    <pre class="terminal-box" id="db-cell-body"></pre>
+    <div class="btn-row">
+      <button type="button" class="btn-primary" id="db-cell-close">關閉</button>
+    </div>
+  </div>
+</div>
 <div class="modal-backdrop" id="pw-modal" hidden>
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="pw-title">
     <h3 id="pw-title">🔑 修改密碼</h3>
@@ -4226,6 +4417,7 @@ function statusLabel(s) {
   if (k === 'running') return '執行中';
   if (k === 'pending' || k === 'queued') return '等待中';
   if (k === 'completed' || k === 'completed_ok' || k === 'success' || k === 'succeeded' || k === 'ok') return '完成';
+  if (k === 'partial' || k === 'partially_completed' || k === 'partially_completed_ok') return '部分完成';
   if (k === 'failed' || k === 'error') return '失敗';
   if (k === 'cancelled' || k === 'canceled') return '已取消';
   return s ? String(s) : '—';
@@ -4233,6 +4425,7 @@ function statusLabel(s) {
 function statusBadgeClass(s) {
   const k = String(s || '').toLowerCase();
   if (k === 'completed' || k === 'completed_ok' || k === 'success' || k === 'succeeded' || k === 'ok') return 'b-ok';
+  if (k === 'partial' || k === 'partially_completed' || k === 'partially_completed_ok') return 'b-warn';
   if (k === 'failed' || k === 'error') return 'b-danger';
   if (k === 'cancelled' || k === 'canceled') return 'b-warn';
   return 'b-blue';
@@ -4289,9 +4482,9 @@ function closeMobileDrawer() {
   if (tg) tg.setAttribute('aria-expanded', 'false');
 }
 function switchAdminView(view) {
-  const target = (view === 'admin-models' || view === 'admin-ops' || view === 'news') ? view : 'map';
+  const target = (view === 'admin-models' || view === 'admin-ops' || view === 'admin-db' || view === 'news') ? view : 'map';
   currentAdminView = target;
-  ['map', 'admin-models', 'admin-ops', 'news'].forEach(function (v) {
+  ['map', 'admin-models', 'admin-ops', 'admin-db', 'news'].forEach(function (v) {
     adminSetHidden(adminById('view-' + v), v !== target);
   });
   adminByAll('.sb-item[data-view]').forEach(function (btn) {
@@ -4307,9 +4500,14 @@ function switchAdminView(view) {
     if (typeof map !== 'undefined' && map && typeof map.invalidateSize === 'function') map.invalidateSize();
   }, 200);
   if (target === 'news') { loadNewsPage(true); return; }
+  if (target === 'admin-db') {
+    if (backendOnline) loadDbBrowserTables();
+    else showDbOfflineNotice();
+    return;
+  }
   if (backendOnline) {
     if (target === 'admin-models') refreshModels();
-    if (target === 'admin-ops') refreshStatus();
+    if (target === 'admin-ops') { refreshStatus(); refreshJobs(); }
   }
 }
 function bindSidebar() {
@@ -4761,13 +4959,27 @@ async function refreshStatus() {
     }
   } catch (e) { /* 靜默：狀態刷新失敗不噴錯 */ }
 }
-/* 批次 2B：ISO 時間戳轉為易讀格式（2026-12-27T19:40:01+08:00 → 2026-12-27 19:40:01） */
+/* 批次 2B：ISO 時間戳轉為易讀格式；統一轉為台北時間（UTC+8，含秒）
+   —— run_daily_pipeline 回傳 UTC（Z / +00:00），子步驟回傳 +08:00，
+   直接去掉位移會造成兩者相差 8 小時，故一律換算為台北時間。 */
+function fmtTaipeiSeconds(d) {
+  const t = new Date(d.getTime() + 8 * 3600 * 1000);
+  const p = function (n) { return String(n).padStart(2, '0'); };
+  return t.getUTCFullYear() + '-' + p(t.getUTCMonth() + 1) + '-' + p(t.getUTCDate()) +
+    ' ' + p(t.getUTCHours()) + ':' + p(t.getUTCMinutes()) + ':' + p(t.getUTCSeconds());
+}
 function fmtIsoTime(v) {
-  let s = String(v === null || v === undefined ? '' : v).trim();
+  if (v === null || v === undefined) return '—';
+  let s = String(v).trim();
   if (!s) return '—';
-  s = s.replace(/([+-]\d{2}:?\d{2}|Z)$/i, '');   // 去掉尾端時區位移
-  s = s.replace('T', ' ');                      // 日期與時間之間的分隔
-  s = s.replace(/\.\d+$/, '');                  // 去掉小數秒
+  /* 有明確時區位移（Z / +08:00 / -05:00）時交由 Date 換算；無位移者視為 UTC。 */
+  const hasOffset = /([+-]\d{2}:?\d{2}|Z)$/i.test(s);
+  const d = new Date(hasOffset ? s : s.replace(' ', 'T') + 'Z');
+  if (!isNaN(d.getTime())) return fmtTaipeiSeconds(d);
+  /* 無法解析時退回清理後的原始字串 */
+  s = s.replace(/([+-]\d{2}:?\d{2}|Z)$/i, '');
+  s = s.replace('T', ' ');
+  s = s.replace(/\.\d+$/, '');
   s = s.replace(/\s+/g, ' ').trim();
   return s || '—';
 }
@@ -4781,19 +4993,26 @@ function fmtJobSummary(raw) {
   const cleaned = s.replace(/^[\[{]+/, '').replace(/[\]}]+$/, '').replace(/"/g, '').trim();
   return { text: cleaned || '—', title: s };
 }
+/* 批次 2B：背景任務來源篩選（全部 / 自動排程 / 手動觸發） */
+let currentJobSource = 'all';
 function renderJobsHistory(jobs) {
   const tbody = adminById('admin-jobs-tbody');
   if (!tbody) return;
   const list = (jobs || []).slice(0, 50);
   if (!list.length) {
-    tbody.innerHTML = '<tr><td colspan="7">尚無背景任務紀錄。</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8">尚無背景任務紀錄。</td></tr>';
     return;
   }
   tbody.innerHTML = list.map(function (j) {
     const sumRaw = (j.summary !== undefined && j.summary !== null && j.summary !== '')
       ? j.summary : j.log_preview;
     const sum = fmtJobSummary(sumRaw);
+    const isSched = String(j.source || '').toLowerCase() === 'scheduler';
+    const srcBadge = isSched
+      ? '<span class="badge b-job-sched">🤖 自動排程</span>'
+      : '<span class="badge b-job-manual">🖱️ 手動觸發</span>';
     return '<tr data-job-id="' + escHtml(j.job_id || '') + '" style="cursor:pointer;">' +
+      '<td>' + srcBadge + '</td>' +
       '<td><strong>' + escHtml(j.job_id || '—') + '</strong></td>' +
       '<td>' + escHtml(j.action || '—') + '</td>' +
       '<td><span class="badge ' + statusBadgeClass(j.status) + '">' + escHtml(statusLabel(j.status)) + '</span></td>' +
@@ -4807,7 +5026,8 @@ function renderJobsHistory(jobs) {
 async function refreshJobs() {
   if (!backendOnline) return;
   try {
-    const r = await apiRequest('/api/jobs');
+    const src = currentJobSource || 'all';
+    const r = await apiRequest('/api/jobs?source=' + encodeURIComponent(src));
     if (r.ok && r.data) renderJobsHistory(r.data.jobs || []);
   } catch (e) { /* 靜默 */ }
 }
@@ -4821,7 +5041,18 @@ async function loadJobLog(jobId) {
     const r = await apiRequest('/api/jobs/' + encodeURIComponent(jobId));
     const job = (r && r.data && (r.data.job || r.data)) || {};
     if (log) {
-      log.textContent = String(job.log_tail || job.log_preview || '（此任務沒有日誌輸出）');
+      const raw = (job.log_tail !== undefined && job.log_tail !== null && job.log_tail !== '')
+        ? job.log_tail : job.log_preview;
+      let text = '';
+      if (Array.isArray(raw)) {
+        /* log_tail 為陣列時逐行接合（不可用 String(array)，否則會變成逗號分隔） */
+        text = raw.join('\n');
+      } else if (raw !== null && raw !== undefined && typeof raw === 'object') {
+        try { text = JSON.stringify(raw, null, 2); } catch (e) { text = String(raw); }
+      } else {
+        text = raw === null || raw === undefined ? '' : String(raw);
+      }
+      log.textContent = text || '（此任務沒有日誌輸出）';
       log.scrollTop = log.scrollHeight;
     }
   } catch (e) {
@@ -5002,6 +5233,21 @@ function bindAdminOps() {
       if (jobId) loadJobLog(jobId);
     });
   }
+  const srcHost = adminById('job-source-filters');
+  if (srcHost) {
+    srcHost.addEventListener('click', function (e) {
+      const t = e.target;
+      if (!t || typeof t.closest !== 'function') return;
+      const btn = t.closest('[data-job-source]');
+      if (!btn) return;
+      const src = btn.getAttribute('data-job-source') || 'all';
+      currentJobSource = src;
+      adminByAll('#job-source-filters [data-job-source]').forEach(function (b) {
+        b.classList.toggle('active', b === btn);
+      });
+      refreshJobs();
+    });
+  }
 }
 function initBatch3B() {
   bindSidebar();
@@ -5052,7 +5298,7 @@ function userById(userId) {
 /* ---------- 視圖切換：包裝既有 switchAdminView，新增 admin-users 與角色攔截 ---------- */
 const _switchAdminViewBase = switchAdminView;
 switchAdminView = function (view) {
-  const isAdminView = (view === 'admin-models' || view === 'admin-ops' || view === 'admin-users');
+  const isAdminView = (view === 'admin-models' || view === 'admin-ops' || view === 'admin-users' || view === 'admin-db');
   if (isHttpOrigin && currentUser && String(currentUser.role || '').toLowerCase() !== 'admin' && isAdminView) {
     return _switchAdminViewBase('map');
   }
@@ -5062,7 +5308,7 @@ switchAdminView = function (view) {
 
 function showAdminUsersView() {
   currentAdminView = 'admin-users';
-  ['map', 'admin-models', 'admin-ops', 'news'].forEach(function (v) {
+  ['map', 'admin-models', 'admin-ops', 'admin-db', 'news'].forEach(function (v) {
     adminSetHidden(adminById('view-' + v), true);
   });
   adminSetHidden(adminById('view-admin-users'), false);
@@ -5134,6 +5380,7 @@ function applyRolePermissions(user) {
   } else {
     if (admSec) { admSec.hidden = true; admSec.style.display = 'none'; }
     if (sbUsers) { sbUsers.hidden = true; sbUsers.style.display = 'none'; }
+    adminSetHidden(adminById('view-admin-db'), true);
     const rb = adminById('btn-start-retrain');
     if (rb) { rb.disabled = true; rb.setAttribute('aria-disabled', 'true'); }
     adminByAll('[data-ops-action]').forEach(function (btn) {
@@ -6008,6 +6255,354 @@ function bindNewsEvents() {
   });
 }
 bindNewsEvents();
+
+/* ==========================================================================
+   批次 5：資料表瀏覽（唯讀，PostgreSQL）
+   —— 後端：GET /api/admin/db/tables、GET /api/admin/db/table
+   ========================================================================== */
+let dbTables = [];
+let dbCurrent = null;
+let dbPage = 1;
+let dbPageSize = 25;
+let dbQuery = '';
+let dbOrderCol = '';
+let dbOrderDir = 'desc';
+let dbRows = [];
+let dbCols = [];
+let dbTotal = 0;
+let dbTotalPages = 0;
+const DB_GROUP_ORDER = ['自動化即時', '風險與模型', '唯讀保護區'];
+
+function dbSetMsg(html, kind) {
+  const n = adminById('db-msg');
+  if (!n) return;
+  n.innerHTML = html;
+  n.classList.remove('ok', 'error');
+  if (kind) n.classList.add(kind);
+}
+function showDbOfflineNotice() {
+  const note = adminById('db-offline-note');
+  if (note) {
+    note.style.display = 'block';
+    note.textContent = '離線預覽模式無法即時查詢 PostgreSQL，請開啟 Docker 後台後使用。';
+  }
+  const host = adminById('db-catalog');
+  if (host) {
+    host.innerHTML = '<p class="note">離線預覽模式無法即時查詢 PostgreSQL，請開啟 Docker 後台後使用。</p>';
+  }
+  dbSetMsg('<span class="note">離線預覽模式：資料表瀏覽需要後台連線，請啟動本機後台後再試。</span>');
+}
+function dbNormalizeColumns(cols) {
+  if (!Array.isArray(cols)) return [];
+  const out = [];
+  cols.forEach(function (c) {
+    if (typeof c === 'string') { out.push({ name: c }); return; }
+    if (c && typeof c === 'object') {
+      const n = c.name || c.column || c.col || c.column_name || '';
+      if (n) out.push({ name: String(n), type: c.type || c.data_type || '' });
+      return;
+    }
+    if (c !== null && c !== undefined) out.push({ name: String(c) });
+  });
+  return out;
+}
+function dbCellText(v) {
+  if (v === null || v === undefined) return { text: '—', raw: '', isNull: true };
+  if (typeof v === 'object') {
+    let s = '';
+    try { s = JSON.stringify(v); } catch (e) { s = String(v); }
+    return { text: s.length > 60 ? s.slice(0, 60) + '…' : s, raw: s };
+  }
+  const s = String(v);
+  return { text: s.length > 60 ? s.slice(0, 60) + '…' : s, raw: s };
+}
+function renderDbCatalog() {
+  const host = adminById('db-catalog');
+  if (!host) return;
+  if (!dbTables.length) { host.innerHTML = '<p class="note">尚未載入資料表目錄。</p>'; return; }
+  const groups = {};
+  dbTables.forEach(function (t) {
+    const g = (t && t.group) ? String(t.group) : '其他';
+    if (!groups[g]) groups[g] = [];
+    groups[g].push(t);
+  });
+  const order = DB_GROUP_ORDER.concat(Object.keys(groups).filter(function (g) {
+    return DB_GROUP_ORDER.indexOf(g) < 0;
+  }));
+  let html = '';
+  order.forEach(function (g) {
+    if (!groups[g]) return;
+    html += '<div class="db-group"><h4>' + escHtml(g) +
+      '<span class="db-group-count">' + groups[g].length + ' 張</span></h4><div class="db-grid">';
+    groups[g].forEach(function (t) {
+      const active = (dbCurrent && dbCurrent.name === t.name) ? ' active' : '';
+      const rc = (t.row_count === null || t.row_count === undefined) ? '—' : String(t.row_count);
+      const ld = t.latest_date ? String(t.latest_date).slice(0, 10) : '';
+      html += '<button type="button" class="db-card' + active + '" data-db-table="' + escHtml(t.name) + '">' +
+        '<span class="db-card-label">' + escHtml(t.label || t.name) + '</span>' +
+        '<span class="db-card-name">' + escHtml(t.name) + '</span>' +
+        '<span class="db-card-meta">' + escHtml(rc) + ' 筆' +
+        (ld ? ' · 最新 ' + escHtml(ld) : '') + '</span>' +
+        '</button>';
+    });
+    html += '</div></div>';
+  });
+  host.innerHTML = html;
+}
+function renderDbTable() {
+  const thead = adminById('db-thead');
+  const tbody = adminById('db-tbody');
+  if (!thead || !tbody) return;
+  if (!dbCols.length) {
+    thead.innerHTML = '';
+    tbody.innerHTML = '<tr><td colspan="1">請先於上方目錄選擇一張資料表。</td></tr>';
+    return;
+  }
+  thead.innerHTML = '<tr>' + dbCols.map(function (c) {
+    const name = c.name;
+    const arrow = (dbOrderCol === name)
+      ? ' <span class="db-sort-arrow">' + (dbOrderDir === 'asc' ? '▲' : '▼') + '</span>' : '';
+    return '<th class="sortable" data-db-sort="' + escHtml(name) + '">' + escHtml(name) + arrow + '</th>';
+  }).join('') + '</tr>';
+  if (!dbRows.length) {
+    tbody.innerHTML = '<tr><td colspan="' + dbCols.length + '">此查詢條件下沒有資料。</td></tr>';
+    return;
+  }
+  tbody.innerHTML = dbRows.map(function (row, ri) {
+    return '<tr>' + dbCols.map(function (c) {
+      const f = dbCellText(row ? row[c.name] : null);
+      const title = (f.raw && f.raw.length > 60) ? ' title="' + escHtml(f.raw) + '"' : '';
+      return '<td><button type="button" class="db-cell-btn"' + title +
+        ' data-db-row="' + ri + '" data-db-col="' + escHtml(c.name) + '">' +
+        escHtml(f.text) + '</button></td>';
+    }).join('') + '</tr>';
+  }).join('');
+}
+function updateDbPagination() {
+  const info = adminById('db-page-info');
+  if (info) info.textContent = '第 ' + dbPage + ' / ' + dbTotalPages + ' 頁（共 ' + dbTotal + ' 筆）';
+  const prev = adminById('db-prev');
+  const next = adminById('db-next');
+  if (prev) prev.disabled = (dbPage <= 1);
+  if (next) next.disabled = (dbPage >= dbTotalPages);
+}
+async function loadDbBrowserTables() {
+  if (!backendOnline || !isHttpOrigin) { showDbOfflineNotice(); return; }
+  const note = adminById('db-offline-note');
+  if (note) { note.style.display = 'none'; note.textContent = '離線預覽模式無法即時查詢 PostgreSQL，請開啟 Docker 後台後使用。'; }
+  dbSetMsg('⏳ 載入資料表目錄…');
+  try {
+    const r = await apiRequest('/api/admin/db/tables');
+    const d = (r && r.data) || {};
+    if (!r.ok || !d.ok) {
+      dbSetMsg('❌ 資料表目錄載入失敗：' + escHtml((d && (d.error || d.message)) || ('HTTP ' + r.status)), 'error');
+      return;
+    }
+    dbTables = Array.isArray(d.tables) ? d.tables : [];
+    renderDbCatalog();
+    dbSetMsg('✅ 已載入 ' + dbTables.length + ' 張資料表。', 'ok');
+    if (!dbCurrent && dbTables.length) selectDbTable(dbTables[0].name);
+  } catch (e) {
+    dbSetMsg('❌ 資料表目錄載入失敗：' + escHtml((e && e.message) ? e.message : '未知錯誤'), 'error');
+  }
+}
+async function selectDbTable(name) {
+  if (!name) return;
+  let meta = null;
+  for (let i = 0; i < dbTables.length; i++) {
+    if (dbTables[i] && dbTables[i].name === name) { meta = dbTables[i]; break; }
+  }
+  dbCurrent = meta || { name: name };
+  dbPage = 1;
+  dbQuery = '';
+  dbOrderCol = dbCurrent.default_order_col || '';
+  dbOrderDir = 'desc';
+  const si = adminById('db-search-input');
+  if (si) si.value = '';
+  const ttl = adminById('db-table-title');
+  if (ttl) ttl.textContent = dbCurrent.label || dbCurrent.name;
+  const desc = adminById('db-table-desc');
+  if (desc) {
+    desc.textContent = (dbCurrent.description || '') +
+      (dbCurrent.primary_key ? '（主鍵：' + dbCurrent.primary_key + '）' : '');
+  }
+  renderDbCatalog();
+  await loadDbTableRows();
+}
+async function loadDbTableRows() {
+  if (!dbCurrent) return;
+  if (!backendOnline || !isHttpOrigin) { showDbOfflineNotice(); return; }
+  dbSetMsg('⏳ 查詢資料表中…');
+  const params = [];
+  params.push('name=' + encodeURIComponent(dbCurrent.name));
+  params.push('page=' + encodeURIComponent(String(dbPage)));
+  params.push('page_size=' + encodeURIComponent(String(dbPageSize)));
+  if (dbQuery) params.push('q=' + encodeURIComponent(dbQuery));
+  if (dbOrderCol) {
+    params.push('order_col=' + encodeURIComponent(dbOrderCol));
+    params.push('order_dir=' + encodeURIComponent(dbOrderDir));
+  }
+  try {
+    const r = await apiRequest('/api/admin/db/table?' + params.join('&'));
+    const d = (r && r.data) || {};
+    if (!r.ok || !d.ok) {
+      dbSetMsg('❌ 查詢失敗：' + escHtml((d && (d.error || d.message)) || ('HTTP ' + r.status)), 'error');
+      return;
+    }
+    dbCols = dbNormalizeColumns(d.columns);
+    dbRows = Array.isArray(d.rows) ? d.rows : [];
+    dbTotal = Number(d.total) || 0;
+    dbTotalPages = Number(d.total_pages) || 1;
+    dbPage = Number(d.page) || dbPage;
+    dbOrderCol = d.order_col || dbOrderCol;
+    dbOrderDir = d.order_dir || dbOrderDir;
+    renderDbTable();
+    updateDbPagination();
+    dbSetMsg('✅ ' + escHtml(d.label || dbCurrent.label || dbCurrent.name) +
+      '：第 ' + dbPage + ' / ' + dbTotalPages + ' 頁（共 ' + dbTotal + ' 筆）。', 'ok');
+  } catch (e) {
+    dbSetMsg('❌ 查詢失敗：' + escHtml((e && e.message) ? e.message : '未知錯誤'), 'error');
+  }
+}
+function dbCsvCell(v) {
+  let s;
+  if (v === null || v === undefined) s = '';
+  else if (typeof v === 'object') { try { s = JSON.stringify(v); } catch (e) { s = String(v); } }
+  else s = String(v);
+  /* 防止 CSV 公式注入（= + - @ 開頭） */
+  if (/^[=+@]/.test(s) || (s.charAt(0) === '-' && !/^-?\d/.test(s))) s = "'" + s;
+  return '"' + s.replace(/"/g, '""') + '"';
+}
+function exportDbPageCsv() {
+  if (!dbCols.length || !dbRows.length) { dbSetMsg('目前沒有可匯出的資料。', 'error'); return; }
+  const lines = [];
+  lines.push(dbCols.map(function (c) { return dbCsvCell(c.name); }).join(','));
+  dbRows.forEach(function (row) {
+    lines.push(dbCols.map(function (c) { return dbCsvCell(row ? row[c.name] : null); }).join(','));
+  });
+  const csv = '\ufeff' + lines.join('\r\n');
+  try {
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = (dbCurrent && dbCurrent.name ? dbCurrent.name : 'table') + '_page' + dbPage + '.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    dbSetMsg('✅ 已匯出本頁 ' + dbRows.length + ' 筆資料（UTF-8 BOM CSV）。', 'ok');
+  } catch (e) {
+    dbSetMsg('❌ CSV 匯出失敗：' + escHtml((e && e.message) ? e.message : '未知錯誤'), 'error');
+  }
+}
+function openDbCellModal(col, val) {
+  const m = adminById('db-cell-modal');
+  const title = adminById('db-cell-title');
+  const body = adminById('db-cell-body');
+  if (!m) return;
+  let text;
+  if (val === null || val === undefined) text = '（NULL）';
+  else if (typeof val === 'object') {
+    try { text = JSON.stringify(val, null, 2); } catch (e) { text = String(val); }
+  } else text = String(val);
+  if (title) title.textContent = '🔎 ' + col;
+  if (body) body.innerHTML = escHtml(text);
+  adminSetHidden(m, false);
+}
+function closeDbCellModal() {
+  adminSetHidden(adminById('db-cell-modal'), true);
+}
+function bindDbBrowser() {
+  const rf = adminById('db-refresh');
+  if (rf) rf.addEventListener('click', function () { loadDbBrowserTables(); });
+  const catalog = adminById('db-catalog');
+  if (catalog) {
+    catalog.addEventListener('click', function (e) {
+      const t = e.target;
+      if (!t || typeof t.closest !== 'function') return;
+      const card = t.closest('[data-db-table]');
+      if (!card) return;
+      selectDbTable(card.getAttribute('data-db-table'));
+    });
+  }
+  const thead = adminById('db-thead');
+  if (thead) {
+    thead.addEventListener('click', function (e) {
+      const t = e.target;
+      if (!t || typeof t.closest !== 'function') return;
+      const th = t.closest('th[data-db-sort]');
+      if (!th) return;
+      const col = th.getAttribute('data-db-sort');
+      if (!col) return;
+      if (dbOrderCol === col) dbOrderDir = (dbOrderDir === 'asc' ? 'desc' : 'asc');
+      else { dbOrderCol = col; dbOrderDir = 'asc'; }
+      dbPage = 1;
+      loadDbTableRows();
+    });
+  }
+  const tbody = adminById('db-tbody');
+  if (tbody) {
+    tbody.addEventListener('click', function (e) {
+      const t = e.target;
+      if (!t || typeof t.closest !== 'function') return;
+      const btn = t.closest('.db-cell-btn');
+      if (!btn) return;
+      const ri = Number(btn.getAttribute('data-db-row'));
+      const col = btn.getAttribute('data-db-col');
+      if (!col) return;
+      const row = dbRows[ri];
+      openDbCellModal(col, row ? row[col] : null);
+    });
+  }
+  const sb = adminById('db-search-btn');
+  if (sb) sb.addEventListener('click', function () {
+    const si = adminById('db-search-input');
+    dbQuery = si ? String(si.value || '').trim() : '';
+    dbPage = 1;
+    loadDbTableRows();
+  });
+  const cb = adminById('db-clear-btn');
+  if (cb) cb.addEventListener('click', function () {
+    const si = adminById('db-search-input');
+    if (si) si.value = '';
+    dbQuery = '';
+    dbPage = 1;
+    loadDbTableRows();
+  });
+  const ps = adminById('db-page-size');
+  if (ps) ps.addEventListener('change', function () {
+    dbPageSize = Number(ps.value) || 25;
+    dbPage = 1;
+    loadDbTableRows();
+  });
+  const ex = adminById('db-export-csv');
+  if (ex) ex.addEventListener('click', exportDbPageCsv);
+  const prev = adminById('db-prev');
+  if (prev) prev.addEventListener('click', function () {
+    if (dbPage <= 1) return;
+    dbPage -= 1;
+    loadDbTableRows();
+  });
+  const next = adminById('db-next');
+  if (next) next.addEventListener('click', function () {
+    if (dbPage >= dbTotalPages) return;
+    dbPage += 1;
+    loadDbTableRows();
+  });
+  const modal = adminById('db-cell-modal');
+  if (modal) {
+    modal.addEventListener('click', function (e) {
+      if (e.target === modal) closeDbCellModal();
+    });
+  }
+  const closeBtn = adminById('db-cell-close');
+  if (closeBtn) closeBtn.addEventListener('click', closeDbCellModal);
+  document.addEventListener('keydown', function (e) {
+    if (e && e.key === 'Escape') closeDbCellModal();
+  });
+}
+bindDbBrowser();
 </script>
 <div id="tippy-pop" role="tooltip" aria-hidden="true"></div>
 </body>

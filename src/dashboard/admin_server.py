@@ -627,6 +627,226 @@ def _psql(sql: str, timeout: float = 10.0) -> tuple[bool, str]:
     return True, (proc.stdout or "").strip()
 
 
+def _read_json(sql: str) -> Any:
+    # psql -t -A 仍可能輸出 BEGIN、SET、COMMIT，且 json_agg() 元素間會換行。
+    ok, output = _psql("BEGIN READ ONLY; SET LOCAL statement_timeout = '6s';\n"
+                       + sql + ";\nCOMMIT;", timeout=9)
+    if ok and output:
+        decoder = json.JSONDecoder()
+        for idx, ch in enumerate(output):
+            if ch in "{[":
+                try:
+                    value, _ = decoder.raw_decode(output, idx)
+                    return value
+                except json.JSONDecodeError:
+                    continue
+    raise RuntimeError("資料庫查詢失敗或逾時")
+
+
+def _job_time(value: Any) -> datetime | None:
+    try:
+        stamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=TZ_TAIWAN)
+
+
+_SECRET = re.compile(r"(?i)pass(?:word|wd|phrase)|pwd|secret|token|api[_-]?key|authorization|密碼")
+
+
+def _redact(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: "[已遮蔽]" if _SECRET.search(k) else _redact(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact(v) for v in value]
+    if isinstance(value, str):
+        value = re.sub(r"(?i)(\w+://)[^/\s@]+@", r"\1[已遮蔽]@", value)
+        return "\n".join("[已遮蔽]" if _SECRET.search(line) else line
+                         for line in value.split("\n"))
+    return value
+
+
+def _step_status(step: dict) -> str:
+    if step.get("status"):
+        return str(step["status"])
+    return "success" if step.get("exit") == 0 else "failed"
+
+
+def _crawl_job(row: dict, detail: bool = False) -> dict:
+    data = row.get("details")
+    data = data if isinstance(data, dict) else {}
+    if detail:
+        data = _redact(data)
+    action = row["job_name"]
+    start, finish = (_job_time(data.get(k)) or _job_time(row.get(k))
+                     for k in ("started_at", "finished_at"))
+    count = row.get("rows_upserted", 0)
+    raw_steps = data.get("steps")
+    steps = [s for s in raw_steps if isinstance(s, dict)] if isinstance(raw_steps, list) else []
+    if action == "run_daily_pipeline":
+        risk = data["risk"] if isinstance(data.get("risk"), dict) else {}
+        passed = sum(_step_status(s) in ("success", "succeeded", "ok") for s in steps)
+        summary = (f"每日管線：{passed}/{len(steps)} 步驟正常"
+                   f"｜最新基準日 {risk.get('latest_score_date') or '未知'}"
+                   f"｜更新 {risk.get('rows_upserted', count)} 筆風險分")
+    elif action == "fetch_bao2_wra":
+        summary = (f"{data.get('key_reservoirs_upserted', count)} 座水庫／"
+                   f"寶二 {data.get('obs_date') or '未知'} 蓄水率 ")
+        summary += f"{float(data['storage_rate']):.2f}%" if data.get("storage_rate") is not None else "缺值"
+    elif action == "fetch_news_bulletins":
+        summary = f"水情與氣象新聞更新 {count} 筆"
+    elif action == "fetch_noaa_oni":
+        summary = f"NOAA ONI 更新 {count} 筆"
+    else:
+        summary = f"{action} 更新 {count} 筆"
+    job = {
+        "job_id": f"crawl_run_{row['run_id']}", "source": "scheduler", "source_label": "自動排程",
+        "action": action, "status": "succeeded" if row["status"] == "success" else row["status"],
+        "started_at": start.isoformat() if start else None,
+        "finished_at": finish.isoformat() if finish else None,
+        "duration_sec": round((finish - start).total_seconds(), 3) if start and finish else None,
+        "summary": _redact(" ".join(summary.split())),
+    }
+    if detail:
+        lines = [job["summary"]]
+        for step in steps:
+            name = step.get("step") or step.get("name", "未命名")
+            lines.append(f"{name}｜{_step_status(step)}｜{step.get('duration_sec', '未知')} 秒")
+            for key in ("stdout_tail", "stderr_tail"):
+                if step.get(key):
+                    lines.append(key)
+                    lines.extend(str(step[key]).splitlines())
+        lines.extend(json.dumps(data, ensure_ascii=False, indent=2).splitlines())
+        job.update(log_tail=lines, log_line_count=len(lines))
+    return job
+
+
+def _crawl_jobs(run_id: int | None = None) -> list[dict]:
+    clause = "ORDER BY started_at DESC, run_id DESC LIMIT 50"
+    if run_id is not None:
+        clause = f"WHERE run_id = {int(run_id)}"
+    rows = _read_json("SELECT COALESCE(json_agg(r), '[]') FROM "
+                      f"(SELECT * FROM automation.crawl_runs {clause}) r")
+    return [_crawl_job(row, run_id is not None) for row in rows]
+
+
+def unified_jobs(source: str = "all") -> list[dict]:
+    jobs = []
+    if source != "scheduler":
+        jobs.extend(dict(j, source="manual", source_label="手動觸發") for j in JOB_MANAGER.list_jobs())
+    if source != "manual":
+        jobs.extend(_safe_call(_crawl_jobs, []) or [])
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    return sorted(jobs, key=lambda j: _job_time(j.get("started_at")) or oldest, reverse=True)[:50]
+
+
+def _table(label: str, group: str, description: str, date_col: str | None, *pk: str) -> dict:
+    return dict(label=label, group=group, description=description, date_col=date_col,
+                primary_key=pk, default_order_col=date_col or pk[0])
+
+
+DB_BROWSER_TABLES = {
+    "automation.bao2_reservoir_daily": _table(
+        "寶二水庫", "自動化即時", "寶二水庫每日自動抓取", "obs_date", "obs_date"),
+    "automation.wra_reservoir_official_backfill": _table(
+        "關鍵水庫", "自動化即時", "8 座關鍵水庫官方日報", "obs_date", "obs_date", "station_no"),
+    "automation.weather_daily": _table(
+        "每日氣象", "自動化即時", "氣象署 CODiS 38 站每日氣象", "obs_date", "stno", "obs_date"),
+    "automation.noaa_oni_monthly": _table(
+        "聖嬰指數", "自動化即時", "NOAA ONI 聖嬰季指數", "fetched_at", "year", "season"),
+    "automation.news_bulletins": _table(
+        "水情新聞", "自動化即時", "水情預警、氣象展望與園區新聞", "published_at", "id"),
+    "automation.wra_drought_warnings": _table(
+        "枯旱預警", "自動化即時", "水利署歷史枯旱預警通報", "warning_date", "id"),
+    "automation.bao2_reservoir_weekly_ref": _table(
+        "寶二週基準", "自動化即時", "CQD 寶二週蓄水基準", "obs_date", "obs_date"),
+    "automation.crawl_runs": _table(
+        "執行紀錄", "自動化即時", "自動化爬蟲執行紀錄", "started_at", "run_id"),
+    "risk.matrix_5x5_daily": _table(
+        "風險矩陣", "風險與模型", "5×5 風險矩陣每日評分", "score_date", "score_date", "park_id", "horizon"),
+    "risk.model_registry": _table(
+        "模型登錄", "風險與模型", "模型登錄與冠軍候補守門表", "last_trained_at", "model_id"),
+    "risk.daily_scores": _table(
+        "每日風險", "風險與模型", "M1 每日基準風險分數", "score_date", "score_date"),
+    "public.reservoirs": _table(
+        "水庫主檔", "唯讀保護區", "水庫基本資料表", None, "reservoir_id"),
+    "public.reservoir_daily": _table(
+        "每日蓄水", "唯讀保護區", "水庫歷史每日蓄水大表", "data_date", "id"),
+    "recovery.weather": _table(
+        "品管氣象", "唯讀保護區", "復工品管氣象表", "obs_date", "source_sha256", "row_number"),
+    "recovery.stations": _table(
+        "氣象測站", "唯讀保護區", "氣象測站主檔", None, "stno"),
+    "recovery.parse_rejections": _table(
+        "解析退件", "唯讀保護區", "解析退件稽核表", None, "source_sha256", "row_number"),
+}
+
+
+def db_tables() -> list[dict]:
+    queries = []
+    for name, meta in DB_BROWSER_TABLES.items():
+        latest = f"max({meta['date_col']})::text" if meta["date_col"] else "NULL::text"
+        queries.append(f"SELECT '{name}' AS name, count(*) AS row_count, "
+                       f"{latest} AS latest_date FROM {name}")
+    rows = _read_json("SELECT json_agg(t) FROM (" + " UNION ALL ".join(queries) + ") t")
+    return [{**DB_BROWSER_TABLES[row["name"]], **row} for row in rows]
+
+
+def _bounded_int(value: str, default: int, maximum: int) -> int:
+    try:
+        return min(maximum, max(1, int(value)))
+    except (ValueError, TypeError):
+        return default
+
+
+def db_table(params: dict) -> dict:
+    name = params.get("name", "")
+    if name not in DB_BROWSER_TABLES:
+        raise ValueError("未開放的資料表")
+    meta = DB_BROWSER_TABLES[name]
+    schema, table = name.split(".")
+    columns = _read_json(
+        "SELECT coalesce(json_agg(column_name ORDER BY ordinal_position), '[]') "
+        f"FROM information_schema.columns WHERE table_schema='{schema}' AND table_name='{table}' "
+        "AND udt_name NOT IN ('bytea','geometry','geography','_bytea','_geometry','_geography')"
+    )
+    identifiers = {c: f'"{c}"' for c in columns if re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*", c)
+                   and not _SECRET.search(c)}
+    if meta["default_order_col"] not in identifiers:
+        raise RuntimeError("找不到預設排序欄")
+    order = params.get("order_col")
+    if order not in identifiers:
+        order = meta["default_order_col"]
+    direction = "asc" if params.get("order_dir") == "asc" else "desc"
+    sort = [f"src.{identifiers[order]} {direction} NULLS LAST"]
+    sort.extend("src." + identifiers[k] for k in meta["primary_key"] if k != order and k in identifiers)
+    page = _bounded_int(params.get("page"), 1, 2147483647)
+    size = _bounded_int(params.get("page_size"), 25, 100)
+    q = params.get("q", "").strip()
+    where = ""
+    if q:
+        # 只把十六進位字元送進 psql，避免引號、反斜線與萬用字元改變查詢。
+        needle = f"lower(convert_from(decode('{q.encode().hex()}', 'hex'), 'UTF8'))"
+        where = " WHERE " + " OR ".join(
+            f"strpos(lower({col}::text), {needle}) > 0" for col in identifiers.values())
+    fields = ", ".join(
+        f"CASE WHEN length({col}::text) > 4000 THEN to_jsonb(left({col}::text, 4000) || '…[已截斷]') "
+        f"ELSE to_jsonb({col}) END AS {col}" for col in identifiers.values()
+    )
+    result = _read_json(
+        f"SELECT json_build_object('total', (SELECT count(*) FROM {name}{where}), "
+        f"'rows', COALESCE((SELECT json_agg(t) FROM (SELECT {fields} FROM {name} AS src{where} "
+        f"ORDER BY {', '.join(sort)} LIMIT {size} OFFSET {(page - 1) * size}) t), '[]'))"
+    )
+    total = result["total"]
+    rows = result["rows"]
+    if name == "automation.crawl_runs":
+        rows = _redact(rows)
+    return dict(ok=True, table=name, label=meta["label"], group=meta["group"],
+                description=meta["description"], total=total, page=page, page_size=size,
+                total_pages=(total + size - 1) // size, order_col=order, order_dir=direction,
+                columns=list(identifiers), rows=rows)
+
+
 def _parse_news_json(output: str) -> dict[str, Any] | None:
     """解析 psql 回傳的新聞查詢 JSON 物件（容忍多行/雜訊輸出）。"""
     text = (output or "").strip()
@@ -1881,9 +2101,6 @@ class AdminHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "SAMEORIGIN")
-        self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cache-Control", "no-store")
         if isinstance(origin, str):
             self.send_header("Access-Control-Allow-Origin", origin)
@@ -1907,7 +2124,6 @@ class AdminHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Location", location)
         self.send_header("Content-Length", "0")
-        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
 
@@ -1983,6 +2199,16 @@ class AdminHandler(BaseHTTPRequestHandler):
         }
         self._send(204, b"", "text/plain; charset=utf-8", headers)
 
+    def end_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Robots-Tag", "noindex, nofollow")
+        super().end_headers()
+
+    def do_HEAD(self) -> None:
+        self.do_GET()
+
     def do_GET(self) -> None:  # noqa: N802
         if not self._host_is_allowed():
             self._send_json(403, {"ok": False, "message": "Host 標頭不在允許清單"})
@@ -1998,7 +2224,8 @@ class AdminHandler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "public, max-age=86400")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            if self.command != "HEAD":
+                self.wfile.write(body)
             return
         self._session = self._load_session()
         try:
@@ -2129,6 +2356,22 @@ class AdminHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(200, build_models_payload())
             return
+        if path in ("/api/admin/db/tables", "/api/admin/db/table"):
+            if self._require_permission("access_admin") is None:
+                return
+            params = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+            try:
+                if path.endswith("/tables"):
+                    payload = {"ok": True, "tables": db_tables()}
+                else:
+                    payload = db_table(params)
+            except ValueError:
+                self._send_json(400, {"ok": False, "message": "無效的資料表或參數"})
+            except RuntimeError:
+                self._send_json(503, {"ok": False, "message": "資料庫暫時無法查詢"})
+            else:
+                self._send_json(200, payload)
+            return
         if path == "/api/jobs":
             if self._require_permission("access_admin") is None:
                 return
@@ -2137,7 +2380,7 @@ class AdminHandler(BaseHTTPRequestHandler):
                 {
                     "ok": True,
                     "active_job_id": JOB_MANAGER.active_job_id(),
-                    "jobs": JOB_MANAGER.list_jobs(),
+                    "jobs": unified_jobs(parse_qs(urlsplit(self.path).query).get("source", ["all"])[0]),
                 },
             )
             return
@@ -2146,7 +2389,18 @@ class AdminHandler(BaseHTTPRequestHandler):
             if job_id and "/" not in job_id:
                 if self._require_permission("access_admin") is None:
                     return
-                detail = JOB_MANAGER.get_job(job_id)
+                match = re.fullmatch(r"crawl_run_(\d+)", job_id)
+                if match:
+                    try:
+                        jobs = _crawl_jobs(int(match[1]))
+                    except (RuntimeError, ValueError):
+                        self._send_json(503, {"ok": False, "message": "排程紀錄暫時無法查詢"})
+                        return
+                    detail = jobs[0] if jobs else None
+                else:
+                    detail = JOB_MANAGER.get_job(job_id)
+                    if detail:
+                        detail = dict(detail, source="manual", source_label="手動觸發")
                 if detail is None:
                     self._send_json(404, {"ok": False, "message": f"找不到任務 {job_id}"})
                 else:

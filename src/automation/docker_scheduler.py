@@ -271,16 +271,30 @@ class SchedulerLock:
 # 管線執行
 # ---------------------------------------------------------------------------
 def _extract_summary(stdout: str) -> dict | None:
-    """從管線 stdout 取出最後一行可解析的 JSON 摘要。"""
-    for line in reversed((stdout or "").strip().splitlines()):
-        line = line.strip()
-        if not line.startswith("{") and not line.startswith("["):
-            continue
+    """依結尾位置選出最後一個完整物件，避免把內嵌步驟當成摘要。"""
+    decoder = json.JSONDecoder()
+    end = -1
+    last = None
+    for match in reversed(list(re.finditer(r"{", stdout or ""))):
         try:
-            return json.loads(line)
-        except ValueError:
+            obj, stop = decoder.raw_decode(stdout, match.start())
+        except (ValueError, RecursionError):
             continue
-    return None
+        if stop > end:
+            last, end = obj, stop
+            if stop > stdout.rfind("}"):
+                break
+    if last is None:
+        return None
+    result = {k: last[k] for k in ("job", "status", "started_at", "finished_at") if k in last}
+    risk = last.get("risk")
+    if isinstance(risk, dict):
+        result["risk"] = {"latest_score_date": risk.get("latest_score_date")}
+    if isinstance(last.get("steps"), list):
+        keys = ("step", "name", "status", "exit", "duration_sec")
+        result["steps"] = [{k: step[k] for k in keys if k in step}
+                           for step in last["steps"] if isinstance(step, dict)]
+    return result
 
 
 def run_pipeline(
