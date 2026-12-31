@@ -318,7 +318,7 @@ def payload():
 
 HTML = r'''<!doctype html>
 <html lang="zh-Hant"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>3D 臺灣水資源指揮中心</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 32 32'%3E%3Cpath fill='%235be5ee' d='M16 1Q-6 30 16 31Q38 30 16 1'/%3E%3C/svg%3E">
 <style>
@@ -328,7 +328,7 @@ HTML = r'''<!doctype html>
   --shadow:0 14px 38px rgba(0,0,0,.45);
 }
 *{box-sizing:border-box}
-html,body{height:100%}
+html,body{height:100%;height:100dvh;overflow:hidden}
 body{
   margin:0;overflow:hidden;color:var(--ink);overflow:hidden;
   font:14px/1.6 "Microsoft JhengHei","PingFang TC","Noto Sans TC",system-ui,-apple-system,sans-serif;
@@ -503,12 +503,13 @@ select{max-width:100%}
 @media (max-width:768px){
   body{font-size:13px}
   #hud{left:8px;right:8px;top:8px;width:auto;max-width:none;padding:9px 10px;
-    max-height:calc(100vh - 190px);overflow:auto}
+    max-height:calc(100% - 88px);overflow:auto}
   #hud h1{font-size:14.5px}
   #hud.collapsed{right:auto;padding:4px}
   #hud.collapsed .hud-title{display:none}
   #hud-toggle{padding:9px 13px;font-size:13px;white-space:nowrap}
-  #detail-card{left:8px;right:8px;bottom:8px;top:auto;width:auto;max-height:54vh;padding:9px 10px}
+  #detail-card{left:8px;right:8px;bottom:max(8px,env(safe-area-inset-bottom));top:auto;width:auto;max-height:52%;padding:9px 10px;overflow:hidden}
+  #detail{flex:1 1 auto;min-height:0;max-height:none}
   #widen{display:none}
   #legend{display:none}
   .lil-gui.root{display:none !important}

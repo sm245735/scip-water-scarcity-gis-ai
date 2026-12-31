@@ -146,6 +146,15 @@ class RoutingTests(unittest.TestCase):
 
 
 class BuilderTests(unittest.TestCase):
+    def test_mobile_viewport(self):
+        for marker in ("viewport-fit=cover", "100dvh", "max-height:52%"):
+            self.assertIn(marker, builder.HTML)
+
+        source = (ROOT / "src/dashboard/build_map_prototype.py").read_text(encoding="utf8")
+        self.assertNotIn('id="backend-status-pill"', source)
+        for marker in ("--app-h", "100dvh", "syncAppViewportHeight"):
+            self.assertIn(marker, source)
+
     def test_compact_ring(self):
         self.assertEqual(builder.compact_ring([[0, 0], [0.00001, 0], [1, 0], [0, 1]]),
                          [[0, 0], [1, 0], [0, 1], [0, 0]])

@@ -686,8 +686,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     --red: #b42318;
   }
   * { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; font-family: "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif; color: var(--ink); background: var(--bg); }
-  .app { display: grid; grid-template-rows: 60px 1fr; height: 100vh; overflow: hidden; }
+  html, body { height: 100%; overflow: hidden; overscroll-behavior: none; margin: 0; font-family: "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif; color: var(--ink); background: var(--bg); }
+  .app { display: grid; grid-template-rows: 60px 1fr; height: 100vh; height: 100dvh; height: var(--app-h, 100dvh); overflow: hidden; }
   header {
     background: var(--panel);
     border-bottom: 2px solid var(--accent);
@@ -1012,6 +1012,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
      ============================================================ */
   .shell {
     display: grid;
+    overflow: hidden;
     grid-template-columns: 220px 1fr;
     height: 100%;
     min-height: 0;
@@ -1179,9 +1180,10 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     line-height: 1.8;
   }
   @media (max-width: 720px) {
-    .cc3d-toolbar { gap: 6px 8px; padding: 8px 10px; }
+    .cc3d-toolbar { flex-wrap: nowrap; justify-content: space-between; padding: 5px 10px; gap: 6px; }
+    .cc3d-toolbar-title { min-width: 0; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; }
     .cc3d-toolbar-spacer { display: none; }
-    .cc3d-toolbar-actions { width: 100%; }
+    .cc3d-toolbar-actions { width: auto; flex-shrink: 0; flex-wrap: nowrap; }
   }
 
   .admin-page { height: 100%; overflow-y: auto; padding: 20px 24px 40px; background: var(--bg); }
@@ -1537,9 +1539,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     header {
       flex-wrap: wrap;
       height: auto;
-      min-height: 54px;
-      padding: 8px 10px;
-      gap: 6px;
+      min-height: 0;
+      padding: 6px 10px;
+      gap: 4px 8px;
       align-items: flex-start;
     }
     .header-left, .header-right { flex-wrap: wrap; max-width: 100%; min-width: 0; }
@@ -1556,7 +1558,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     .brand small { white-space: normal; overflow-wrap: anywhere; font-size: 10px; line-height: 1.3; }
     .nav-pills { flex-wrap: wrap; max-width: 100%; }
     .nav-pill { padding: 5px 9px; font-size: 11.5px; }
-    .user-chip { flex-wrap: wrap; max-width: 100%; }
+    header .user-chip { flex-wrap: wrap; max-width: 100%; padding: 2px 5px 2px 9px; font-size: 11px; gap: 5px; }
     aside { width: 100%; max-width: 100%; min-width: 0; padding: 12px 12px 24px; }
     .kpi-grid { grid-template-columns: 1fr; }
     .risk-head, .park-card-top, .result-head, .card-head { flex-wrap: wrap; row-gap: 4px; max-width: 100%; }
@@ -1895,7 +1897,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       </div>
     </div>
     <div class="header-right">
-      <span class="status-pill offline" id="backend-status-pill" title="本機後台連線狀態">⚪ 離線預覽</span>
       <div class="user-chip" id="user-chip" hidden>
         <span id="user-chip-label">👤 —</span>
         <button type="button" class="btn-secondary btn-mini" id="btn-open-pw-modal">🔑 改密碼</button>
@@ -2575,6 +2576,15 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
 <script id="map-data" type="application/json">__MAP_DATA__</script>
 <script>
+function syncAppViewportHeight() {
+  const h = Math.round((window.visualViewport && window.visualViewport.height) || window.innerHeight || 0);
+  if (h > 0) document.documentElement.style.setProperty('--app-h', h + 'px');
+}
+syncAppViewportHeight();
+window.addEventListener('resize', syncAppViewportHeight);
+window.addEventListener('orientationchange', syncAppViewportHeight);
+if (window.visualViewport) window.visualViewport.addEventListener('resize', syncAppViewportHeight);
+
 const D = JSON.parse(document.getElementById('map-data').textContent);
 const hasLeaflet = typeof window.L !== 'undefined';
 if (!hasLeaflet) document.getElementById('offline-note').style.display = 'block';
