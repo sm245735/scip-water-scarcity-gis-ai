@@ -21,10 +21,12 @@ HttpOnly Cookie Session、RBAC 權限控管、使用者維護管理 API，
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import hmac
 import importlib.util
 import json
+import math
 import os
 import re
 import secrets
@@ -33,7 +35,8 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1944,6 +1947,131 @@ LOGIN_HTML = """<!DOCTYPE html>
 # ---------------------------------------------------------------------------
 
 
+_HISTORY_PARKS = ("hsinchu", "central", "southern")
+_HISTORY_MODELS = ("ridge", "lstm", "random_forest", "persistence")
+
+
+@lru_cache(maxsize=6)
+def _history_csv(path: Path, date_column: str) -> dict[str, list[dict[str, str]]]:
+    rows = {}
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            for row in csv.DictReader(stream):
+                if row.get(date_column):
+                    rows.setdefault(row[date_column], []).append(row)
+    except (OSError, UnicodeError, csv.Error):
+        return {}
+    return rows
+
+
+def _history_number(value: str | None) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _history_prediction(park: str, target: date) -> dict[str, Any]:
+    root = REPO_ROOT / "data/research/v3_20261227/models"
+    day = target.isoformat()
+    backtest = _history_csv(root / "backtest_2021" / f"{park}.csv", "date")
+    for row in backtest.get(day, []):
+        ridge = _history_number(row.get("pred_ridge_h14"))
+        lstm = _history_number(row.get("pred_lstm_h14"))
+        pred = ridge if ridge is not None else lstm
+        if pred is None:
+            continue
+        actual = _history_number(row.get("actual"))
+        return {
+            "pred_source": "backtest_2021", "actual_storage_pct": actual,
+            "pred_h14_pct": pred, "pred_ridge_h14_pct": ridge, "pred_lstm_h14_pct": lstm,
+            "abs_err_h14_pp": round(abs(actual - pred), 2) if actual is not None else None,
+            "origin_date_h14": (target - timedelta(days=14)).isoformat(),
+            "prob_lt30_h14_pct": _history_number(row.get("prob_lt30_h14")),
+        }
+
+    predictions = _history_csv(root / park / "predictions.csv", "target_date")
+    models = {"14": {}, "7": {}}
+    h14 = {}
+    for row in predictions.get(day, []):
+        horizon, model = row.get("horizon"), row.get("model")
+        pred = _history_number(row.get("pred"))
+        if horizon in models and model in _HISTORY_MODELS and pred is not None:
+            models[horizon][model] = pred
+            if horizon == "14":
+                h14[model] = row
+    if not h14 and not models["7"]:
+        return {"pred_source": None}
+    result = {"pred_source": "v3_test", "models_h14": models["14"], "models_h7": models["7"]}
+    if h14:
+        model = next(name for name in _HISTORY_MODELS if name in h14)
+        row = h14[model]
+        result.update(
+            pred_h14_model=model, pred_h14_pct=models["14"][model],
+            abs_err_h14_pp=_history_number(row.get("abs_err")),
+            origin_date_h14=row.get("origin_date"), split=row.get("split"),
+            actual_storage_pct=_history_number(row.get("actual")),
+        )
+    return result
+
+
+def _history_rows(sql: str) -> list[dict[str, Any]]:
+    try:
+        return db_bridge.query_json(f"SELECT json_agg(t) FROM ({sql}) t", timeout=10) or []
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
+        return []
+
+
+def query_3d_history(date_str: str) -> dict[str, Any]:
+    if not isinstance(date_str, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", date_str):
+        raise ValueError("Invalid history date")
+    target = date.fromisoformat(date_str)
+    day = f"DATE '{date_str}'"
+    reservoirs = {}
+    # Prefer the latest observation, with official data winning same-day ties.
+    for table, column, rate, tie in (
+        ("automation.wra_reservoir_official_backfill", "obs_date", "storage_rate_pct", "fetched_at"),
+        ("public.reservoir_daily", "data_date", "storage_rate", "id"),
+    ):
+        rows = _history_rows(f"""
+            SELECT DISTINCT ON (reservoir_id) reservoir_id, {column} AS obs_date,
+                   {rate} AS storage_rate_pct, effective_storage, {column} = {day} AS is_exact_date
+            FROM {table}
+            WHERE reservoir_id IN ('23','22','49','106','30','39','56','12')
+              AND {column} BETWEEN {day} - 7 AND {day} AND {rate} IS NOT NULL
+            ORDER BY reservoir_id, {column} DESC, {tie} DESC""")
+        for row in rows:
+            key = str(row["reservoir_id"])
+            if key not in reservoirs or row["obs_date"] > reservoirs[key]["obs_date"]:
+                reservoirs[key] = row
+        if len(reservoirs) == 8 and all(r["is_exact_date"] for r in reservoirs.values()):
+            break
+
+    scores = _history_rows(f"""
+        SELECT DISTINCT ON (park_id) park_id, score_date, likelihood_level, impact_level,
+               risk_score, alert_light, prob_scarcity_pct, evidence_quote,
+               score_date = {day} AS is_exact_date
+        FROM risk.matrix_5x5_daily
+        WHERE horizon = 14 AND park_id IN ('hsinchu','central','southern')
+          AND score_date BETWEEN {day} - 30 AND {day}
+        ORDER BY park_id, score_date DESC, computed_at DESC""")
+    matrix = {row["park_id"]: row for row in scores}
+    parks = {
+        park: {"matrix_5x5": matrix.get(park), **_history_prediction(park, target)}
+        for park in _HISTORY_PARKS
+    }
+    return {
+        "ok": True, "date": date_str, "reservoirs": reservoirs, "parks": parks,
+        "has_any_prediction": any(p["pred_source"] for p in parks.values()),
+        "available_ranges": {
+            "storage": ["2014-01-01", "2026-12-30"],
+            "backtest_2021": ["2020-10-01", "2021-07-31"],
+            "v3_test": ["2023-01-01", "2025-04-13"],
+        },
+    }
+
+
 class AdminHandler(BaseHTTPRequestHandler):
     """路由處理器：靜態 HTML、認證閘門、RBAC 權限控管、受限操作 API。"""
 
@@ -2397,6 +2525,17 @@ class AdminHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/api/3d-history":
+            if self._require_permission("view_dashboard") is None:
+                return
+            day = parse_qs(urlsplit(self.path).query).get("date", [""])[0]
+            try:
+                payload = query_3d_history(day)
+            except ValueError:
+                self._send_json(400, {"ok": False, "message": "請提供有效日期（YYYY-MM-DD）"})
+            else:
+                self._send_json(200, payload)
+            return
         if path == "/api/status":
             if self._require_permission("access_admin") is None:
                 return

@@ -6,6 +6,7 @@ import unittest
 from datetime import date
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -43,8 +44,8 @@ class RoutingTests(unittest.TestCase):
         cls.addClassCleanup(cls.server.server_close)
         cls.addClassCleanup(cls.server.shutdown)
 
-    def get(self, path, role=None):
-        session = {"user": {"role": role}} if role else None
+    def get(self, path, role=None, must_change_password=False):
+        session = {"user": {"role": role, "must_change_password": must_change_password}} if role else None
         with patch.object(admin, "AUTH_REQUIRED", True), \
                 patch.object(admin.AdminHandler, "_load_session", return_value=session), \
                 patch.object(admin.AdminHandler, "log_message"):
@@ -55,6 +56,73 @@ class RoutingTests(unittest.TestCase):
                 return res.status, res.headers, res.read()
             finally:
                 conn.close()
+
+    def test_history_auth(self):
+        path = "/api/3d-history?date=2021-05-29"
+        with patch.object(admin, "query_3d_history") as query:
+            self.assertEqual(self.get(path)[0], 401)
+            self.assertEqual(self.get(path, "user", must_change_password=True)[0], 403)
+            query.assert_not_called()
+
+    def test_history_invalid_dates(self):
+        with patch.object(admin.db_bridge, "query_json") as query:
+            for suffix in ("", "?date=not-a-date", "?date=2021-02-29", "?date=20210529"):
+                with self.subTest(suffix=suffix):
+                    status, _, body = self.get("/api/3d-history" + suffix, "user")
+                    self.assertEqual(status, 400)
+                    self.assertEqual(json.loads(body), {"ok": False, "message": "請提供有效日期（YYYY-MM-DD）"})
+            query.assert_not_called()
+
+    def test_history_backtest(self):
+        def open_csv(path, **kwargs):
+            if path.name != "hsinchu.csv":
+                raise FileNotFoundError
+            return StringIO("date,actual,pred_lstm_h14,pred_ridge_h14,prob_lt30_h14,warnings\n"
+                            "2021-05-29,2.74,11,9.99,89.93,\n")
+
+        admin._history_csv.cache_clear()
+        self.addCleanup(admin._history_csv.cache_clear)
+        with patch.object(Path, "open", open_csv), patch.object(admin.db_bridge, "query_json", side_effect=OSError):
+            for role in ("user", "admin"):
+                with self.subTest(role=role):
+                    status, _, body = self.get("/api/3d-history?date=2021-05-29", role)
+                    self.assertEqual(status, 200)
+                    data = json.loads(body)
+                    self.assertEqual(data["reservoirs"], {})
+                    self.assertTrue(data["has_any_prediction"])
+                    park = data["parks"]["hsinchu"]
+                    self.assertEqual(park["pred_source"], "backtest_2021")
+                    self.assertEqual(park["actual_storage_pct"], 2.74)
+                    self.assertAlmostEqual(park["pred_ridge_h14_pct"], 9.99)
+                    self.assertAlmostEqual(park["prob_lt30_h14_pct"], 89.93)
+                    self.assertEqual(park["abs_err_h14_pp"], 7.25)
+                    self.assertEqual(park["origin_date_h14"], "2021-05-15")
+
+    def test_history_fallbacks(self):
+        day = "2024-01-15"
+        official = [{"reservoir_id": i, "obs_date": "2024-01-14", "is_exact_date": False,
+                     "storage_rate_pct": 20} for i in (23, 22)]
+        daily = [dict(official[0], obs_date=day, is_exact_date=True), dict(official[1], storage_rate_pct=30)]
+        scores = [{"park_id": "central", "score_date": "2024-01-10", "is_exact_date": False}]
+
+        def lookup(path, column):
+            if path.parent.name != "hsinchu":
+                return {}
+            return {day: [{"model": name, "horizon": horizon, "pred": value}
+                          for name, horizon, value in (("lstm", "14", "3"), ("ridge", "14", "0"),
+                                                       ("persistence", "7", "1"))]}
+
+        with patch.object(admin, "_history_csv", side_effect=lookup), \
+                patch.object(admin.db_bridge, "query_json", side_effect=[official, daily, scores]):
+            data = admin.query_3d_history(day)
+        self.assertTrue(data["reservoirs"]["23"]["is_exact_date"])
+        self.assertEqual(data["reservoirs"]["22"]["storage_rate_pct"], 20)
+        self.assertIsNone(data["parks"]["central"]["pred_source"])
+        self.assertEqual(data["parks"]["central"]["matrix_5x5"], scores[0])
+        park = data["parks"]["hsinchu"]
+        self.assertEqual(park["pred_h14_model"], "ridge")
+        self.assertEqual(park["models_h14"], {"ridge": 0, "lstm": 3})
+        self.assertEqual(park["models_h7"], {"persistence": 1})
 
     def test_page(self):
         status, headers, _ = self.get("/3d")
