@@ -5687,16 +5687,13 @@ async function bootAuth() {
     renderUserChip(user);
     applyRolePermissions(user);
     if (role === 'admin') {
+      const pill = adminById('backend-status-pill');
+      if (pill) { pill.hidden = false; pill.style.display = ''; }
       setBackendPill(true);
       Promise.all([refreshModels(), refreshStatus(), refreshJobs()]).catch(function () {});
     } else {
       const pill = adminById('backend-status-pill');
-      if (pill) {
-        pill.classList.remove('offline');
-        pill.classList.add('online');
-        pill.textContent = '🟢 分析模式';
-        pill.title = '一般使用者（檢視結果與分析）';
-      }
+      if (pill) { pill.hidden = true; pill.style.display = 'none'; }
     }
     if (user.must_change_password === true) {
       openPasswordModal('首次登入請先修改密碼');
