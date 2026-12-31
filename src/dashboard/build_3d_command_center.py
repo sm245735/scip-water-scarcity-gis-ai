@@ -492,18 +492,18 @@ select{max-width:100%}
 #history-bar{position:fixed;top:12px;right:14px;z-index:6;display:flex;align-items:center;gap:6px;
   padding:6px 10px;border-radius:10px;background:rgba(8,22,40,0.84);border:1px solid rgba(56,189,248,0.32);
   backdrop-filter:blur(10px);font-size:12px;white-space:nowrap;width:480px;max-width:calc(100vw - 634px)}
-#history-bar.active{border-color:#fbbf24;box-shadow:0 0 14px #fbbf2433}
+#history-bar.active{border-color:#5eead4;box-shadow:0 0 14px rgba(94,234,212,.28)}
 #history-preset{flex:1;min-width:0;max-width:none}
 .date-wrap{position:relative;display:inline-flex;align-items:center;justify-content:center;min-width:112px;height:30px;padding:0 10px;
   background:#0b2238;border:1px solid #35617a;border-radius:6px;cursor:pointer;flex:0 0 auto;margin-left:auto;transition:border-color .15s,box-shadow .15s}
 .date-wrap:hover,.date-wrap:focus-within{border-color:#5eead4}
-.date-wrap.has-date{border-color:#fbbf24}
+.date-wrap.has-date{border-color:#5eead4}
 .date-face{font-size:12px;color:#bfe9f7;white-space:nowrap;pointer-events:none;font-variant-numeric:tabular-nums}
-.date-wrap.has-date .date-face{color:#fde68a;font-weight:700}
+.date-wrap.has-date .date-face{color:#99f6e4;font-weight:700}
 #history-date{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;border:0;margin:0;padding:0;
   -webkit-appearance:none;appearance:none;color-scheme:dark;font-size:16px}
 #history-date::-webkit-calendar-picker-indicator{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;cursor:pointer;opacity:0}
-.hb-title,.verification strong{color:#fcd58c;font-weight:700}
+.hb-title,.verification strong{color:#a5f3fc;font-weight:700}
 .verification article{margin-top:8px;padding:8px;background:#102b42;border-radius:8px}
 .comparison{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin:6px 0;text-align:center;font-size:11px}
 .comparison b{display:block;font-size:17px;color:#fff}
