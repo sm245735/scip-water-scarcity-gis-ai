@@ -197,9 +197,9 @@ select{max-width:100%}
 .tag{display:inline-block;margin:7px 0 8px;font-size:11px;border-radius:6px;padding:2px 8px;letter-spacing:.5px}
 .tag.live{background:rgba(56,189,248,.16);color:#8fe0ff;border:1px solid rgba(56,189,248,.4)}
 .tag.sim{background:rgba(251,146,60,.16);color:#fdba74;border:1px solid rgba(251,146,60,.45)}
-.kv{display:flex;justify-content:space-between;gap:10px;padding:3px 0;border-bottom:1px dashed rgba(120,190,215,.16)}
+.kv{display:flex;justify-content:space-between;gap:8px;align-items:center;padding:3px 0;border-bottom:1px dashed rgba(120,190,215,.16)}
 .kv span{color:#8fbfd2;white-space:nowrap}
-.kv b{font-weight:600;text-align:right;color:#e6f7ff}
+.kv b{font-weight:600;text-align:right;color:#e6f7ff;white-space:nowrap;flex-shrink:0}
 .hero{font-size:38px;line-height:1.05;font-weight:800;letter-spacing:-1px;margin:4px 0 2px}
 .hero small{font-size:17px;font-weight:600;margin-left:2px;opacity:.8}
 .bar{position:relative;height:10px;border-radius:999px;background:rgba(255,255,255,.08);
@@ -214,6 +214,24 @@ select{max-width:100%}
   background:linear-gradient(180deg,rgba(56,189,248,.28),rgba(56,189,248,.12));
   border:1px solid rgba(94,234,212,.45)}
 .note{font-size:11px;color:#8fbfd2;margin-top:8px;line-height:1.55}
+
+/* ---------- offline tooltip (Tippy-style, zero CDN) ---------- */
+.mini-tip{display:inline-flex;align-items:center;justify-content:center;
+  width:16px;height:16px;padding:0;margin-left:5px;vertical-align:-2px;
+  font-size:10px;line-height:1;border-radius:50%;
+  color:#8fe0ff;background:rgba(56,189,248,.12);
+  border:1px solid rgba(56,189,248,.55);cursor:help;
+  transition:background .15s,color .15s,border-color .15s}
+.mini-tip:hover,.mini-tip:focus-visible{background:rgba(94,234,212,.22);
+  border-color:var(--teal);color:#d9fff6}
+#cc3d-tippy{position:fixed;z-index:30;max-width:240px;padding:7px 10px;
+  border-radius:7px;font-size:12px;line-height:1.45;
+  background:rgba(4,16,30,0.96);color:#e6fbff;
+  border:1px solid rgba(94,234,212,0.45);
+  box-shadow:0 8px 24px rgba(0,0,0,0.45);
+  pointer-events:none;opacity:0;transition:opacity .15s;
+  white-space:normal;word-break:break-word}
+#cc3d-tippy.show{opacity:1}
 
 /* ---------- legend ---------- */
 #legend{left:14px;bottom:14px;padding:9px 11px;font-size:11.5px;max-width:340px}
@@ -280,7 +298,7 @@ select{max-width:100%}
   <div id="info-box" class="info" hidden>
     <b>白話說明：</b>
     <b>水柱</b>＝水庫的蓄水率，越高代表水越充足；顏色由藍→綠→黃→橘→紅代表愈來愈缺水。<br>
-    <b>園區光柱與光環</b>＝水利署 5×5 風險燈號（藍燈最安全、紅燈最危急），分數 0–25 分。<br>
+    <b>園區光柱與光環</b>＝本研究建構之 5×5 缺水風險矩陣（1–25 分，五級分色對齊經濟部水利署水情燈號：藍燈最安全、紅燈最危急）。<br>
     <b>「2021 百年大旱」</b>是用水庫 2021 年 5 月的歷史最低蓄水率重播，僅為模擬對照，不是即時資料。
     <div class="key">
       <b>圖例：</b>蓄水率 <span style="color:#60a5fa">≥70%</span> /
@@ -293,7 +311,7 @@ select{max-width:100%}
   <div class="hud-body">
     <div class="lbl">情境切換</div>
     <div class="row" id="modes"></div>
-    <div class="lbl">視角聚焦</div>
+    <div class="lbl">觀測範圍</div>
     <div class="row" id="focus"></div>
     <div class="summary" id="summary"></div>
   </div>
@@ -327,11 +345,11 @@ select{max-width:100%}
       <span class="lg-i"><b style="--c:#dc2626"></b>紅 20–25</span>
     </span>
   </div>
-  <div class="lg-hint">左鍵拖曳旋轉・滾輪縮放・點選水庫或園區查看明細</div>
 </div>
 
 <div id="labels"></div>
 <div id="toast"></div>
+<div id="cc3d-tippy" role="tooltip" aria-hidden="true"></div>
 
 <script id="cc3d-data" type="application/json">__DATA__</script>
 <script type="module">
@@ -381,7 +399,7 @@ const ELEV={"南投縣":0.42,"臺中市":0.42,"花蓮縣":0.42,"新北市":0.42,
 const OUTLY={"金門縣":1,"連江縣":1};
 
 const modes={
-  realtime:{title:"📡 即時實測",label:"最新觀測",delta:0},
+  realtime:{title:"📡 即時狀況",label:"即時狀況",delta:0},
   drought_2021:{title:"🔥 2021 百年大旱",label:"2021 乾旱情境",delta:null},
   rain_boost:{title:"🌧️ 豪雨補水 (+25pp)",label:"豪雨補水情境",delta:25},
   dry_shock:{title:"🏜️ 連旱衝擊 (-35pp)",label:"連旱衝擊情境",delta:-35}
@@ -751,7 +769,7 @@ function select(i){
     box.innerHTML=
       "<div class=\"dc-row\"><span class=\"dc-name\">"+s.name+"</span>"+
       "<span class=\"pill\" style=\"--c:"+hex(lt.color)+"\">"+lt.label+" "+score+"/25</span></div>"+
-      "<span class=\"tag "+(simulated?"sim":"live")+"\">"+(simulated?"情境模擬警示":"即時實測 14 日 5×5")+"</span>"+
+      "<span class=\"tag "+(simulated?"sim":"live")+"\">"+(simulated?"情境模擬警示":"即時狀況 14 日 5×5")+"</span>"+
       (simulated?simulationDetail(s,score,lt):"<div class=\"kv\"><span>風險成因</span><b>可能性 "+fmt(s.likelihood_level,0)+" × 衝擊 "+fmt(s.impact_level,0)+"</b></div>"+
       "<div class=\"kv\"><span>14 日後枯水機率</span><b>"+fmt((s.prob_lt30??0)*100,1)+"%</b></div>"+
       "<div class=\"kv\"><span>評估目標日</span><b>"+(s.target_date??"—")+"</b></div>")+
@@ -760,7 +778,7 @@ function select(i){
       "<div class=\"kv\"><span>用水月份</span><b>"+(s.period_month?s.period_month.slice(0,7).replace("-","/"):"—")+"</b></div>"+
       "<div class=\"dc-sub\">供水水庫（點擊跳轉）</div><div class=\"chips\">"+chips+"</div>"+
       "<p class=\"note\">"+(simulated?"此分數為「"+modes[state.mode].label+"」的模擬結果，僅供情境對照。":
-        "此分數為水利署 14 日 5×5 風險矩陣之即時評估值。")+"</p>";
+        "此分數為本研究 14 日 5×5 缺水風險矩陣之即時評估值（五級分色對齊經濟部水利署水情燈號）。")+"</p>";
     box.querySelectorAll(".chips button").forEach(b=>{
       b.onclick=()=>{const idx=Number(b.dataset.idx);focusSite(idx);};
     });
@@ -780,10 +798,10 @@ function select(i){
       "<span class=\"mark\" style=\"left:"+clamp(min,0,100)+"%\" title=\"2021 最低\"></span></div>"+
       "<div class=\"barlab\"><span>目前情境 "+fmt(rate,1)+"%</span><span>2021 最低 "+fmt(min,1)+"%（"+(s.min_2021_date??"—")+"）</span></div>"+
       "<div class=\"kv\" style=\"margin-top:6px\"><span>有效蓄水量</span><b>"+fmt(s.effective_storage,0)+" / "+fmt(s.effective_capacity,0)+" 萬 m³</b></div>"+
-      "<div class=\"kv\"><span>觀測日期（水利署 WRA 回補最新）</span><b>"+(s.obs_date??"—")+"</b></div>"+
+      "<div class=\"kv\"><span>觀測日期 <button type=\"button\" class=\"mini-tip\" data-tip=\"經濟部水利署（Water Resources Agency, WRA）自動化取得資料\" aria-label=\"資料來源說明\">ⓘ</button></span><b>"+(s.obs_date??"—")+"</b></div>"+
       "<div class=\"kv\"><span>供應園區</span><b>"+parkName+"</b></div>"+
       "<div class=\"kv\"><span>供水角色</span><b>"+(s.role??"—")+"</b></div>"+
-      "<p class=\"note\">黃色標記＝2021 年 5 月大旱時的最低蓄水率，可直接對照本次情境。</p>";
+      "<p class=\"note\">黃色標記＝2021 年 5 月大旱時的最低蓄水率。</p>";
   }
 }
 
@@ -892,7 +910,7 @@ for(const key of Object.keys(modes)){
   const b=button("modes",modes[key].title,()=>setMode(key));
   b.dataset.mode=key;
 }
-button("focus","🇹🇼 全臺視角",()=>focusSite(-1)).dataset.focus="overview";
+button("focus","全臺",()=>focusSite(-1)).dataset.focus="overview";
 data.parks.forEach((p,i)=>button("focus",p.name,()=>focusSite(i)).dataset.focus=p.park_id);
 el("sites").onchange=e=>focusSite(Number(e.target.selectedIndex));
 
@@ -967,6 +985,63 @@ cardOpen=!isMobile();
 syncCard();
 el("dc-toggle").onclick=()=>{cardOpen=!cardOpen;syncCard();};
 el("rain-btn").onclick=()=>burstRain();
+
+/* ---------------- offline tooltip (Tippy-style, zero CDN) ---------------- */
+const tipEl=el("cc3d-tippy");
+function tipTarget(node){
+  let n=node;
+  while(n&&n!==document.body){
+    if(n.getAttribute&&n.getAttribute("data-tip")) return n;
+    n=n.parentElement;
+  }
+  return null;
+}
+function showTip(target){
+  if(!tipEl||!target) return;
+  const text=target.getAttribute("data-tip");
+  if(!text) return;
+  tipEl.textContent=text;
+  tipEl.classList.add("show");
+  tipEl.setAttribute("aria-hidden","false");
+  const r=target.getBoundingClientRect();
+  tipEl.style.left="0px";
+  tipEl.style.top="0px";
+  const tw=tipEl.offsetWidth;
+  const th=tipEl.offsetHeight;
+  let left=r.left+r.width/2-tw/2;
+  left=Math.max(8,Math.min(left,window.innerWidth-tw-8));
+  let top=r.top-th-9;
+  if(top<8) top=r.bottom+9;
+  top=Math.max(8,Math.min(top,window.innerHeight-th-8));
+  tipEl.style.left=left+"px";
+  tipEl.style.top=top+"px";
+}
+function hideTip(){
+  if(!tipEl) return;
+  tipEl.classList.remove("show");
+  tipEl.setAttribute("aria-hidden","true");
+}
+document.addEventListener("mouseover",e=>{
+  const t=tipTarget(e.target);
+  if(t) showTip(t);
+});
+document.addEventListener("mouseout",e=>{
+  const t=tipTarget(e.target);
+  const to=tipTarget(e.relatedTarget);
+  if(t&&t!==to) hideTip();
+});
+document.addEventListener("focusin",e=>{
+  const t=tipTarget(e.target);
+  if(t) showTip(t);
+});
+document.addEventListener("focusout",e=>{
+  const t=tipTarget(e.target);
+  if(t) hideTip();
+});
+document.addEventListener("keydown",e=>{
+  if(e.key==="Escape") hideTip();
+});
+window.addEventListener("scroll",hideTip,true);
 
 /* ---------------- messaging ---------------- */
 window.addEventListener("message",event=>{

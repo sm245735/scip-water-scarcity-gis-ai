@@ -668,7 +668,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>臺灣三大科學園區（竹科・中科・南科）水資源風險監控儀表板</title>
+<title>臺灣三大科學園區水資源風險監控儀表板</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2016%2016%22%3E%3Cpath%20fill%3D%22%230369a1%22%20d%3D%22M8%200Q2%207%202%2010a6%206%200%200%200%2012%200Q14%207%208%200%22%2F%3E%3Cpath%20fill%3D%22%2314b8a6%22%20stroke%3D%22white%22%20d%3D%22M3%2010Q5%208%208%2010t5%200a5%205%200%200%201-10%200Z%22%2F%3E%3C%2Fsvg%3E" />
 <style id="leaflet-css">__LEAFLET_CSS__</style>
 <script id="leaflet-js">__LEAFLET_JS__</script>
@@ -1890,8 +1890,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     <div class="header-left">
       <button type="button" id="sidebar-toggle" class="sb-toggle" aria-label="展開或收合側邊欄" aria-expanded="true" title="展開或收合側邊欄">☰</button>
       <div class="brand">
-        <small>NCCU MPA THESIS ｜ M3+ 風險監控與後台維運儀表板</small>
-        <h1>臺灣三大科學園區（竹科・中科・南科）水資源風險監控儀表板</h1>
+        <small>NCCU MAPA ｜ Steve Yang</small>
+        <h1>臺灣三大科學園區水資源風險監控儀表板</h1>
       </div>
     </div>
     <div class="header-right">
@@ -1928,9 +1928,6 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       <div class="sb-group-title">深度分析</div>
       <a class="sb-item" id="sb-thesis-link" href="./論文資料視覺化儀表板.html" target="_blank" rel="noopener noreferrer"><span class="sb-ico">📊</span><span class="sb-label">論文資料儀表板</span></a>
 
-      <div class="sb-foot">
-        <div class="sb-foot-text">🔒 保護區唯讀鎖定（20260920 / v2 / v3 / public / recovery）</div>
-      </div>
     </nav>
 
     <div class="sb-backdrop" id="sb-backdrop"></div>
@@ -2083,11 +2080,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       <div class="view-pane" id="view-3d" hidden>
         <div class="cc3d-toolbar">
           <span class="cc3d-toolbar-title">🧊 3D 臺灣水資源指揮中心</span>
-          <span class="cc3d-toolbar-sub">（離線 Three.js + 物理引擎）</span>
-          <button type="button" class="info-tip" data-tip="以離線 Three.js 與 cannon-es 物理引擎即時呈現 8 座關鍵水庫、3 大科學園區 14 天 5×5 風險燈號與 2021 百年大旱對比。" aria-label="說明">ⓘ</button>
           <span class="cc3d-toolbar-spacer"></span>
           <span class="cc3d-toolbar-actions">
-            <button type="button" class="btn-secondary btn-mini" id="btn-reload-3d">🔄 重新載入 3D</button>
             <a class="btn-secondary btn-mini" id="link-fullscreen-3d" href="/3d" target="_blank" rel="noopener noreferrer" style="text-decoration:none;display:inline-flex;align-items:center;">↗ 全螢幕開啟</a>
           </span>
         </div>
@@ -4822,14 +4816,7 @@ function enter3D() {
   }
 }
 function bind3DControls() {
-  const btn = adminById('btn-reload-3d');
-  if (!btn || btn.dataset.cc3dBound === '1') return;
-  btn.dataset.cc3dBound = '1';
-  btn.addEventListener('click', function () {
-    const frame = getFrame3D();
-    if (!frame) return;
-    frame.src = (frame.dataset.src || '/3d') + '?t=' + Date.now();
-  });
+  /* 重新載入 3D 按鈕已移除，此處保留函式以維持既有呼叫端相容性。 */
 }
 function switchAdminView(view) {
   const target = (view === 'admin-models' || view === 'admin-ops' || view === 'admin-db' || view === 'news' || view === '3d') ? view : 'map';
