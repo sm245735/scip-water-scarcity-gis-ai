@@ -22,7 +22,8 @@ except Exception:
     prototype = None
 
 STATION_FIELDS = ("stno", "stname", "station_class", "height", "distance_km",
-                  "opened_year", "city", "pair_role")
+                  "opened_year", "city", "pair_role", "watershed_relation")
+WATERSHED_FIELDS = "name official_names area_km2 unit note source_system source_dataset build_date source_url"
 
 ROOT = Path(__file__).resolve().parents[2]
 if not __package__:
@@ -266,6 +267,36 @@ def drawer_sections():
     }
 
 
+def watershed_lookup(features):
+    """Use original rings, before rounding coordinates for the browser."""
+    try:
+        from shapely.geometry import Point, shape
+        from shapely.affinity import scale
+    except ImportError:
+        return lambda station, ids: None
+
+    polygons = {str(f["properties"]["reservoir_id"]): shape(f["geometry"])
+                for f in features if f["properties"].get("official_names")}
+
+    def relation(station, ids):
+        lon, lat = station.get("lon"), station.get("lat")
+        if lon is None or lat is None:
+            return None
+        point = Point(lon, lat)
+        distances = []
+        for rid in ids:
+            polygon = polygons.get(str(rid))
+            if polygon is None or polygon.is_empty:
+                continue
+            if polygon.contains(point):
+                return "集水區內"
+            local = scale(polygon, xfact=math.cos(math.radians(lat)), origin=point)
+            distances.append(local.distance(point) * 111.32)
+        return f"外圍鄰近（約 {min(distances):.1f} km）" if distances else None
+
+    return relation
+
+
 def payload():
     db = {name: query_rows(sql) for name, sql in QUERIES.items()}
     counties = read_json(GIS / "taiwan_counties.geojson")
@@ -277,6 +308,11 @@ def payload():
     basins = GIS / "reservoir_watersheds.geojson"
     if not basins.exists():
         basins = GIS / "key_reservoir_polygons.geojson"
+    collection = read_json(basins)
+    relation = watershed_lookup(collection["features"])
+    watersheds = compact_polygons(collection, "reservoir_id park_id " + WATERSHED_FIELDS)
+    metadata = {str(p["reservoir_id"]): {k: p[k] for k in WATERSHED_FIELDS.split()}
+                for p in (f["properties"] for f in watersheds["features"])}
     parks, reservoirs, edges = [], [], []
     stations = {}
     for park in read_json(ROOT / "config/parks_config.json")["parks"]:
@@ -293,7 +329,8 @@ def payload():
         for r in park["reservoirs"]:
             rid = r["reservoir_id"]
             stations[str(rid)] = [
-                {key: station.get(key) for key in STATION_FIELDS}
+                {**{key: station.get(key) for key in STATION_FIELDS},
+                 "watershed_relation": relation(station, [rid])}
                 for station in r.get("paired_cwa_stations", [])
             ]
             low, date = DROUGHT[rid]
@@ -305,12 +342,17 @@ def payload():
             for source in ("latest", "minimum"):
                 item.update({k: v for k, v in db[source].get(rid, {}).items() if v is not None})
             reservoirs.append(item)
+    observations = cwa_stations()
+    ids = {r["name"]: r["reservoir_id"] for r in reservoirs}
+    for station in observations:
+        served = station.get("serves_reservoirs") or []
+        station["watershed_relation"] = relation(station, [ids[n] for n in served if n in ids])
     live = all(DROUGHT.keys() <= db[k].keys() for k in ("latest", "minimum")) and all(
         anchors.keys() <= db[k].keys() for k in ("risk", "usage"))
     return dict(taiwan_counties=counties, reservoirs=reservoirs, parks=parks, supply_edges=edges,
                 science_parks=compact_polygons(sites, "park_id name area_km2"),
-                watersheds=compact_polygons(read_json(basins), "reservoir_id park_id name basin_name ws_name area_km2"),
-                cwa_stations=cwa_stations(),
+                watersheds=watersheds, watershed_meta_by_reservoir=metadata,
+                cwa_stations=observations,
                 generated_at=datetime.now(timezone(timedelta(hours=8))).isoformat(timespec="seconds"),
                 data_mode="live_db" if live else "fallback",
                 paired_stations_by_reservoir=stations, **drawer_sections())
@@ -461,6 +503,13 @@ select{max-width:100%}
 
 /* ---------- 3D labels ---------- */
 #labels{position:fixed;inset:0;z-index:3;pointer-events:none;overflow:hidden}
+.station-lbl{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;visibility:hidden;
+  font-size:10.5px;line-height:1.25;letter-spacing:.2px;color:#eafaff;
+  padding:1px 6px;border-radius:999px;background:rgba(4,18,30,.86);
+  border:1px solid rgba(52,211,153,.72);box-shadow:0 2px 8px rgba(0,0,0,.48);
+  pointer-events:auto;cursor:pointer;z-index:2}
+.station-lbl.rain{border-color:rgba(125,211,252,.78);color:#dff4ff}
+@media (max-width:768px){.station-lbl{font-size:9.5px;padding:1px 5px}}
 .site-label{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;
   font-size:11.5px;letter-spacing:.3px;color:#eafaff;padding:1px 8px;border-radius:999px;
   background:rgba(4,17,31,.78);border:1px solid rgba(56,189,248,.45);
@@ -639,7 +688,7 @@ select{max-width:100%}
   </div>
   <div class="lg-row"><span class="lg-t">GIS 圖層</span>
     <span class="lg-scale">
-      <span class="lg-i"><b style="--c:#38bdf8"></b>水庫集水區</span>
+      <span class="lg-i"><b style="--c:#14b8a6"></b>水庫集水區</span>
       <span class="lg-i"><b style="--c:#ffb703"></b>科學園區</span>
       <span class="lg-i"><b style="--c:#34d399"></b>氣象站</span>
       <span class="lg-i"><b style="--c:#7dd3fc"></b>雨量站</span>
@@ -661,7 +710,7 @@ import GUI from "lil-gui";
 const el=id=>document.getElementById(id);
 const data=JSON.parse(el("cc3d-data").textContent);
 const state=window.__CC3D_STATE__={focusedPark:null,mlHorizon:"d14",activeTab:"overview",
-  historyDate:null,historyData:null,historyLoaded:false,
+  historyDate:null,historyData:null,historyLoaded:false,visibleStationLabels:0,
   layers:{watersheds:true,parkPolys:true,stations:true},
   layerCounts:{watersheds:data.watersheds.features.length,parkPolys:data.science_parks.features.length,
     stations:data.cwa_stations.length},
@@ -889,8 +938,8 @@ function addPolygons(layer,collection,style){
   }
 }
 // Opacity triples are national, focused and dimmed.
-addPolygons(watershedLayer,data.watersheds,{fill:0x38bdf8,line:0xbae6fd,offset:-1,
-  lift:0.014,extra:0.004,face:[0.34,0.44,0.08],edge:[0.96,1.0,0.22]});
+addPolygons(watershedLayer,data.watersheds,{fill:0x14b8a6,line:0x5eead4,offset:-1,
+  lift:0.014,extra:0.004,face:[0.34,0.48,0.06],edge:[0.95,1.0,0.18]});
 addPolygons(parkPolyLayer,data.science_parks,{fill:0xffb703,line:0xfef08a,offset:-2,
   lift:0.032,extra:0.005,face:[0.68,0.82,0.14],edge:[1.0,1.0,0.30]});
 const stemGeo=new T.CylinderGeometry(0.009,0.009,0.12),pinGeo=new T.OctahedronGeometry(0.044);
@@ -1104,6 +1153,13 @@ for(const o of parks){
   o.offset=[-86,-46];
   o.anchor=o.group.position.clone().setY(1.05);
 }
+const stationOverlays=stationLayer.children.map(group=>{
+  const {station,baseY}=group.userData;
+  const label=makeOverlay("station-lbl"+(station.station_class==="rain_only"?" rain":""));
+  label.textContent=station.stname;
+  label.onclick=e=>{e.stopPropagation();showStationToast(station);};
+  return {station,label,baseY,anchor:group.position.clone().setY(baseY+0.20),offset:[0,-12],isStation:true};
+});
 const sites=[...data.parks,...data.reservoirs];
 for(const o of [...reservoirs,...parks]){
   const siteIndex=sites.indexOf(o.r??o.p);
@@ -1308,6 +1364,13 @@ function news(id){
     heading("氣象署長期展望")+list(outlook,r=>"<article>"+muted(r.published_date)+link(r.url,r.title)+"</article>")+
     heading("近期短期水情與天氣新聞")+list(items,article);
 }
+function watershedCard(r){
+  const m=data.watershed_meta_by_reservoir?.[String(r.reservoir_id)];
+  if(!m?.official_names) return "";
+  return "<article><b>官方集水區</b> "+esc(m.official_names)+"（"+fmt(m.area_km2,2)+" km²）"+
+    "<br>主管機關："+esc(m.unit)+(m.note?muted(m.note):"")+
+    "<br>圖資來源："+esc(m.source_system)+"（"+esc(m.build_date)+"） "+link(m.source_url,"官方來源 ↗")+"</article>";
+}
 function water(p,selected){
   const id=p?.park_id,g=parkUsage,u=g?.by_park?.[id];
   const supply=p?supplyFor(p).sort((a,b)=>Number(b===selected)-Number(a===selected)):data.reservoirs;
@@ -1319,9 +1382,15 @@ function water(p,selected){
   })+(p?heading("國科會 G-1 官方每日用水量")+usage(id)+muted(u?.reclaimed_note)+
     heading("113–115 年趨勢（m³/日）")+table(["民國年","園區日均","主園區日均"],u?.yearly_avg?.filter(y=>y.roc_year>=113&&y.roc_year<=115)
       .map(y=>[esc(y.roc_year),fmt(y.total_avg_cmd,0),fmt(y.main_avg_cmd,0)])):"")+link(g?.source_url,"國科會 G-1 來源 ↗",true)+
-    heading("已配對 CWA CODiS 氣象／雨量測站")+list(supply,r=>'<div class="tag live">'+esc(r.name)+'</div>'+
+    heading("已配對 CWA CODiS 氣象／雨量測站")+
+    "<article><b>集水區與測站空間配對來源說明</b><br>集水區圖資：經濟部水利署 水利空間資訊服務平台《水庫集水區圖資》（RESERVOIR.shp，建置日 2023-05-05） "+
+    link(data.watershed_meta_by_reservoir?.[String(supply[0]?.reservoir_id)]?.source_url,"官方圖資下載 ↗",true)+
+    "<br>氣象／雨量測站：中央氣象署（CWA）CODiS 氣候資料服務系統。依官方集水區空間疊套、距庫距離與設站年限篩選。</article>"+
+    list(supply,r=>'<div class="tag live">'+esc(r.name)+'</div>'+watershedCard(r)+
       list(data.paired_stations_by_reservoir?.[String(r.reservoir_id)],s=>"<article>"+badge(s.station_class==="rain_only"?"雨量站":"氣象站")+
-      " "+esc(s.stno)+" "+esc(s.stname)+muted("海拔 "+fmt(s.height)+" m · "+fmt(s.distance_km,2)+" km · "+(s.opened_year??"—")+" 設站")+"</article>"));
+      " "+esc(s.stno)+" "+esc(s.stname)+muted("海拔 "+(s.height??"—")+" · 距庫 "+fmt(s.distance_km,2)+" km · "+(s.opened_year??"—")+" 設站")+
+      (s.watershed_relation==="集水區內"?badge(s.watershed_relation,2):s.watershed_relation?
+        '<small style="color:#bae6fd">'+esc(s.watershed_relation)+'</small>':"")+"</article>"));
 }
 const observation=r=>state.historyData?.reservoirs?.[String(r.reservoir_id)]??{};
 function historicalRisk(p){
@@ -1599,11 +1668,20 @@ function focusSite(i){
     target=new T.Vector3(isMobile()?-0.35:0.65,0,0.15);
     pos=isMobile()?new T.Vector3(-0.35,20.5,16.5):new T.Vector3(-0.35,14.5,11.8);
   }else if(park){
-    const bounds=new T.Box3().setFromPoints([s,...served].map(site=>at(site,0.72)));
+    const servedNames=served.map(r=>r.name);
+    const parkStations=data.cwa_stations.filter(st=>servedNames.some(n=>st.serves_reservoirs?.includes(n)));
+    const focusPts=[s,...served,...parkStations];
+    const bounds=new T.Box3().setFromPoints(focusPts.map(site=>at(site,0.55)));
+    for(const obj of watershedLayer.children){
+      if(obj.userData.parkId===s.park_id) bounds.expandByObject(obj);
+    }
+    bounds.min.y=Math.min(bounds.min.y,0);
+    bounds.max.y=Math.max(bounds.max.y,SHELL_H+0.12);
     target=bounds.getCenter(new T.Vector3());
     if(!isMobile()) target.x+=0.18;
-    const size=bounds.getSize(new T.Vector3());
-    const distance=Math.max(s.park_id==="southern"?6:5, (size.x+0.9)/(0.54*camera.aspect),size.z*2);
+    const radius=bounds.getBoundingSphere(new T.Sphere()).radius+target.distanceTo(bounds.getCenter(new T.Vector3()));
+    const halfFov=Math.atan(Math.tan(T.MathUtils.degToRad(camera.fov/2))*Math.min(1,camera.aspect));
+    const distance=Math.max(s.park_id==="southern"?6:5,1.12*radius/Math.sin(halfFov));
     pos=target.clone().add(new T.Vector3(0.65,4,3.3).setLength(distance));
   }else{
     target=at(s,0.2);
@@ -1638,6 +1716,11 @@ const pickables=[];
 for(const o of reservoirs) pickables.push(o.group);
 for(const o of parks) pickables.push(o.group);
 const siteCount=pickables.length;
+function showStationToast(s){
+  const serves=s.serves_reservoirs;
+  const cls=s.station_class==="rain_only"?"雨量站":"綜觀氣象站";
+  showToast(`📍 ${s.stname}（${s.stno}）｜${cls}｜海拔 ${s.height}｜對應水庫：${Array.isArray(serves)?serves.join("、"):serves||"—"}${s.watershed_relation?"｜"+s.watershed_relation:""}`);
+}
 pickables.push(...stationLayer.children);
 renderer.domElement.addEventListener("click",e=>{
   const rect=renderer.domElement.getBoundingClientRect();
@@ -1650,9 +1733,7 @@ renderer.domElement.addEventListener("click",e=>{
   while(obj&&!obj.userData.kind) obj=obj.parent;
   if(!obj) return;
   if(obj.userData.kind==="station"){
-    const s=obj.userData.station,serves=s.serves_reservoirs;
-    const cls=s.station_class==="rain_only"?"雨量站":"綜觀氣象站";
-    showToast(`📍 ${s.stname}（${s.stno}）｜${cls}｜海拔 ${s.height}｜對應水庫：${Array.isArray(serves)?serves.join("、"):serves||"—"}`);
+    showStationToast(obj.userData.station);
     return;
   }
   const idx=obj.userData.kind==="park"?obj.userData.index:data.parks.length+obj.userData.index;
@@ -1673,7 +1754,9 @@ for(const input of document.querySelectorAll("[data-fx]")){
     if(key==="labels") labelHost.style.display=v?"block":"none";
     if(key==="arcs") arcs.visible=v;
     if(gisLayers[key]) gisLayers[key].visible=state.layers[key]=v;
+    if(key==="labels"||key==="stations") updateLabels();
     if(key==="terrain"){
+      for(const o of stationOverlays) o.anchor.y=o.baseY*v+0.20;
       for(const m of countyMeshes) m.scale.y=v;
       coastLines.scale.y=v;
       for(const layer of Object.values(gisLayers)) for(const obj of layer.children){
@@ -1837,6 +1920,7 @@ function resize(){
   labelHost.style.height=window.innerHeight+"px";
 }
 window.addEventListener("resize",()=>{
+  resize();
   syncHistoryPlacement();
   const m=isMobile();
   if(m!==mobile){
@@ -1847,28 +1931,36 @@ window.addEventListener("resize",()=>{
     defaultWidth();
     syncCard();
     focusSite(cameraSite);
-  }
-  resize();
+  }else if(sites[cameraSite]&&!sites[cameraSite].reservoir_id) focusSite(cameraSite);
 });
 
 /* ---------------- overlay placement ---------------- */
 const proj=new T.Vector3();
-function place({anchor,label:node,offset:off,fade}){
+function place({anchor,label:node,offset:off,fade=1,isStation=false}){
   proj.copy(anchor).project(camera);
-  const visible=proj.z>-1&&proj.z<1;
+  const visible=proj.z>-1&&proj.z<1&&(!isStation||(Math.abs(proj.x)<=1&&Math.abs(proj.y)<=1));
   node.style.visibility=visible?"visible":"hidden";
   node.style.opacity=visible?String(fade):"0";
   if(!visible) return;
   const x=(proj.x*0.5+0.5)*window.innerWidth+off[0];
   const y=(-proj.y*0.5+0.5)*window.innerHeight+off[1];
-  const marginX=Math.max(48,node.offsetWidth/2+8);
+  const marginX=Math.max(isStation?0:48,node.offsetWidth/2+8);
   const marginY=node.offsetHeight/2+8;
   return {node,x:clamp(x,marginX,innerWidth-marginX),y:clamp(y,marginY,innerHeight-marginY),
-    w:marginX-5,h:marginY-5};
+    w:marginX-5,h:marginY-5,isStation};
 }
 function updateLabels(){
+  state.visibleStationLabels=0;
+  const selectedSite=sites[state.selected];
+  const names=opts.labels&&opts.stations&&selectedSite?
+    (selectedSite.reservoir_id?[selectedSite.name]:supplyFor(selectedSite).map(r=>r.name)):[];
+  const visibleStations=stationOverlays.filter(o=>{
+    if(names.some(n=>o.station.serves_reservoirs?.includes(n))) return true;
+    o.label.style.visibility="hidden";
+    return false;
+  });
   if(!opts.labels) return;
-  const boxes=[...reservoirs,...parks].map(place).filter(Boolean);
+  const boxes=[...reservoirs,...parks,...visibleStations].map(place).filter(Boolean);
   for(let pass=0;pass<8;pass++){
     let moved=false;
     for(let i=0;i<boxes.length;i++) for(let j=i+1;j<boxes.length;j++){
@@ -1876,6 +1968,14 @@ function updateLabels(){
       const dx=a.w+b.w-Math.abs(a.x-b.x),dy=a.h+b.h-Math.abs(a.y-b.y);
       if(dx<=0||dy<=0) continue;
       const vertical=dy<=dx,key=vertical?"y":"x",size=vertical?"h":"w";
+      if(b.isStation&&!a.isStation){
+        const gap=a[size]+b[size],limit=(vertical?innerHeight:innerWidth)-b[size]-5;
+        let dir=b[key]<a[key]?-1:1;
+        if(a[key]+dir*gap<b[size]+5||a[key]+dir*gap>limit) dir=-dir;
+        b[key]=clamp(a[key]+dir*gap,b[size]+5,limit);
+        moved=true;
+        continue;
+      }
       const [lo,hi]=a[key]<=b[key]?[a,b]:[b,a];
       const gap=lo[size]+hi[size],limit=(vertical?innerHeight:innerWidth)-hi[size]-5;
       lo[key]=clamp((lo[key]+hi[key]-gap)/2,lo[size]+5,limit-gap);
@@ -1884,7 +1984,8 @@ function updateLabels(){
     }
     if(!moved) break;
   }
-  for(const {node,x,y} of boxes){
+  for(const {node,x,y,isStation} of boxes){
+    if(isStation) state.visibleStationLabels++;
     node.style.left=x+"px";
     node.style.top=y+"px";
   }

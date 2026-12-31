@@ -227,6 +227,25 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(set(stations), set(map(str, builder.DROUGHT)))
         self.assertTrue(stations["23"][0]["stno"])
         self.assertEqual(set(stations["23"][0]), set(builder.STATION_FIELDS))
+        self.assertIn("watershed_relation", stations["23"][0])
+
+    def test_watershed_lookup(self):
+        def square(rid, x):
+            return {"properties": {"reservoir_id": rid, "official_names": str(rid)},
+                    "geometry": {"type": "Polygon", "coordinates": [
+                        [[x, 0], [x+1, 0], [x+1, 1], [x, 1], [x, 0]]]}}
+
+        features = [square(1, 0), square(2, 2)]
+        station = {"lon": 1.9, "lat": 0.5}
+        with patch.dict("sys.modules", {"shapely.geometry": None}):
+            self.assertIsNone(builder.watershed_lookup(features)(station, [1, 2]))
+        try:
+            import shapely.geometry
+        except ImportError:
+            return
+        lookup = builder.watershed_lookup(features)
+        self.assertEqual(lookup(station, [1, 2]), "外圍鄰近（約 11.1 km）")
+        self.assertEqual(lookup({"lon": 2.5, "lat": 0.5}, [1, 2]), "集水區內")
 
     @patch.object(builder, "prototype", None)
     def test_offline(self):
@@ -252,6 +271,17 @@ class BuilderTests(unittest.TestCase):
         self.assertNotIn('id="history-reset"', html)
         self.assertNotIn("回到即時", html)
         self.assertIn("GIS 圖層疊加", html)
+        for marker in (".station-lbl", "visibleStationLabels", "集水區與測站空間配對來源說明", "#14b8a6"):
+            self.assertIn(marker, html)
+        meta = data["watershed_meta_by_reservoir"]
+        self.assertEqual(set(meta), set(map(str, builder.DROUGHT)))
+        self.assertIn("寶山第二水庫(上坪堰)", meta["23"]["official_names"])
+        for feature in data["watersheds"]["features"]:
+            props = feature["properties"]
+            self.assertTrue(props["official_names"])
+            self.assertEqual(props["source_system"], "經濟部水利署 水利空間資訊服務平台")
+            self.assertEqual(meta[str(props["reservoir_id"])],
+                             {k: v for k, v in props.items() if k not in ("reservoir_id", "park_id")})
         for key in ("watersheds", "parkPolys", "stations"):
             self.assertIn(f'data-fx="{key}"', html)
         for key, count, field in (("science_parks", 3, "park_id"), ("watersheds", 8, "reservoir_id")):
@@ -268,6 +298,7 @@ class BuilderTests(unittest.TestCase):
                         self.assertEqual(ring[0], ring[-1])
                         self.assertTrue(all(a != b for a, b in zip(ring, ring[1:])))
         self.assertEqual(len(data["cwa_stations"]), 39)
+        self.assertTrue(all("watershed_relation" in s for s in data["cwa_stations"]))
         self.assertTrue(all(s["stno"] for s in data["cwa_stations"]))
         self.assertEqual(len(data["taiwan_counties"]["features"]), 22)
         self.assertEqual([p["park_id"] for p in data["parks"]], ["hsinchu", "central", "southern"])
