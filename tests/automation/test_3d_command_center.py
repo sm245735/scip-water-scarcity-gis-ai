@@ -146,6 +146,20 @@ class RoutingTests(unittest.TestCase):
 
 
 class BuilderTests(unittest.TestCase):
+    def test_department_name(self):
+        for filename in ("build_map_prototype.py", "build_dashboard.py"):
+            with self.subTest(filename=filename):
+                source = (ROOT / "src/dashboard" / filename).read_text(encoding="utf8")
+                self.assertNotIn("NCCU MAPA", source)
+                self.assertIn("NCCU MEPA", source)
+
+    def test_default_3d_view(self):
+        source = (ROOT / "src/dashboard/build_map_prototype.py").read_text(encoding="utf8")
+        self.assertNotIn('data-view="map"', source)
+        self.assertIn('<div class="view-pane" id="view-map" hidden>', source)
+        self.assertIn('<div class="view-pane" id="view-3d">', source)
+        self.assertIn("let currentAdminView = '3d';", source)
+
     def test_mobile_viewport(self):
         for marker in ("viewport-fit=cover", "100dvh", "max-height:52%"):
             self.assertIn(marker, builder.HTML)

@@ -1261,7 +1261,7 @@ __CHARTJS_BLOCK__
   <div class="header-inner">
     <div>
       <a class="header-link" href="/">← 返回 3D 水資源指揮中心</a>
-      <div class="title-kicker">NCCU MAPA ｜ Steve Yang ｜ 碩士論文研究數據與模型實驗總覽</div>
+      <div class="title-kicker">NCCU MEPA ｜ Steve Yang ｜ 碩士論文研究數據與模型實驗總覽</div>
       <h1 id="thesis-title">臺灣三大科學園區缺水風險評估｜研究數據與實驗總覽</h1>
       <div>以新竹寶山第二水庫為核心深耕實證，跨區擴展至竹科・中科・南科 8 座關鍵水庫與 39 座氣象站</div>
 

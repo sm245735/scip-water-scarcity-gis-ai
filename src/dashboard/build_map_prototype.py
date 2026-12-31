@@ -1892,7 +1892,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     <div class="header-left">
       <button type="button" id="sidebar-toggle" class="sb-toggle" aria-label="展開或收合側邊欄" aria-expanded="true" title="展開或收合側邊欄">☰</button>
       <div class="brand">
-        <small>NCCU MAPA ｜ Steve Yang</small>
+        <small>NCCU MEPA ｜ Steve Yang</small>
         <h1>臺灣三大科學園區水資源風險監控儀表板</h1>
       </div>
     </div>
@@ -1902,7 +1902,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <button type="button" class="btn-secondary btn-mini" id="btn-open-pw-modal">🔑 改密碼</button>
         <button type="button" class="btn-secondary btn-mini" id="btn-logout">登出</button>
       </div>
-      <div class="nav-pills" id="park-nav">
+      <div class="nav-pills" id="park-nav" hidden style="display:none">
         <button class="nav-pill active" data-park="all">全臺總覽</button>
         <button class="nav-pill" data-park="hsinchu">竹科</button>
         <button class="nav-pill" data-park="central">中科</button>
@@ -1914,8 +1914,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   <div class="shell" id="app-shell">
     <nav class="sidebar" id="app-sidebar" aria-label="主導覽側邊欄">
       <div class="sb-group-title">風險監控</div>
-      <button type="button" class="sb-item" data-view="3d"><span class="sb-ico">🧊</span><span class="sb-label">3D 水資源指揮中心</span></button>
-      <button type="button" class="sb-item active" data-view="map" aria-current="page"><span class="sb-ico">🗺️</span><span class="sb-label">2D 街道圖對照</span></button>
+      <button type="button" class="sb-item active" data-view="3d" aria-current="page"><span class="sb-ico">🧊</span><span class="sb-label">3D 水資源指揮中心</span></button>
       <button type="button" class="sb-item" data-view="news"><span class="sb-ico">📰</span><span class="sb-label">水情與氣象新聞</span></button>
 
       <div id="sb-admin-section" hidden>
@@ -1934,7 +1933,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     <div class="sb-backdrop" id="sb-backdrop"></div>
 
     <div class="view-stage">
-      <div class="view-pane" id="view-map">
+      <div class="view-pane" id="view-map" hidden>
   <div class="workspace" id="map-workspace">
     <div id="map">
       <div id="offline-note" class="offline-note">
@@ -2078,7 +2077,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   </div>
       </div><!-- /.view-pane#view-map -->
 
-      <div class="view-pane" id="view-3d" hidden>
+      <div class="view-pane" id="view-3d">
         <div class="cc3d-toolbar">
           <span class="cc3d-toolbar-title">🧊 3D 臺灣水資源指揮中心</span>
           <span class="cc3d-toolbar-spacer"></span>
@@ -3874,7 +3873,7 @@ function selectPark(parkId, opts = { syncMap: true }) {
   document.querySelectorAll('.nav-pill').forEach(b => b.classList.toggle('active', b.dataset.park === parkId));
   renderPanel(parkId);
   const _as = document.querySelector('aside'); if (_as) _as.scrollTop = 0;
-  if (!hasLeaflet || opts.syncMap === false) return;
+  if (!hasLeaflet || !map || opts.syncMap === false) return;
   const bounds = parkBoundsById[parkId];
   if (parkId !== 'all' && !bounds) return;
   isProgrammaticMove = true;
@@ -4293,7 +4292,7 @@ function parkLabelIcon(pid, shortPark, borderCol, score, isSim) {
   return L.divIcon({ className: 'map-lbl-wrap', html, iconSize: [0, 0], iconAnchor: [0, 0] });
 }
 
-if (hasLeaflet) {
+if (hasLeaflet && !(document.getElementById('view-map') && document.getElementById('view-map').hidden)) {
   map = L.map('map', { zoomControl: true }).setView([23.75, 120.75], 8);
 
   // 全臺總覽（zoom <= 8）→ 掛上 #map.map-overview-zoom，套用 8 個水庫標籤零重疊錯位
@@ -4691,7 +4690,7 @@ let jobTimer = null;
 let opsJobTimer = null;
 let adminModelRows = [];
 let promoteTarget = null;
-let currentAdminView = 'map';
+let currentAdminView = '3d';
 const CLI_CMD = 'D:\\master_thesis\\啟動儀表板與後台.bat';
 const ORIG_THESIS_HREF = (document.getElementById('sb-thesis-link') || {}).getAttribute
   ? document.getElementById('sb-thesis-link').getAttribute('href')
@@ -4829,7 +4828,7 @@ function bind3DControls() {
   /* 重新載入 3D 按鈕已移除，此處保留函式以維持既有呼叫端相容性。 */
 }
 function switchAdminView(view) {
-  const target = (view === 'admin-models' || view === 'admin-ops' || view === 'admin-db' || view === 'news' || view === '3d') ? view : 'map';
+  const target = (view === 'admin-models' || view === 'admin-ops' || view === 'admin-db' || view === 'news' || view === '3d') ? view : '3d';
   const prev = currentAdminView;
   if (prev === '3d' && target !== '3d') pause3D();
   currentAdminView = target;
@@ -4843,7 +4842,7 @@ function switchAdminView(view) {
     else btn.removeAttribute('aria-current');
   });
   const pn = adminById('park-nav');
-  if (pn) pn.style.display = (target === 'map') ? '' : 'none';
+  if (pn) pn.style.display = 'none';
   if (window.innerWidth <= 960) closeMobileDrawer();
   setTimeout(function () {
     if (typeof map !== 'undefined' && map && typeof map.invalidateSize === 'function') map.invalidateSize();
@@ -5680,7 +5679,10 @@ function showAdminUsersView() {
 
 /* ---------- 身分驗證啟動（僅 http/https；file:// 絕不呼叫） ---------- */
 async function bootAuth() {
-  if (!isHttpOrigin) return;
+  if (!isHttpOrigin) {
+    enter3D();
+    return;
+  }
   try {
     const res = await fetch('/api/auth/me', { headers: { 'Accept': 'application/json' } });
     if (res.status === 401) { location.href = '/login'; return; }
@@ -5696,10 +5698,8 @@ async function bootAuth() {
     setThesisLink('/thesis');
     renderUserChip(user);
     applyRolePermissions(user);
-    /* HTTP 模式（Docker / https://tw-water-risk.site/）預設登陸視圖改為「3D 水資源指揮中心」。
-       刻意放在 applyRolePermissions(user) 之後，確保 #frame-3d 僅在身分驗證確認後才載入；
-       file:// 離線預覽不受影響，仍由 currentAdminView = 'map' 直接開啟 2D 地圖。 */
-    if (isHttpOrigin && typeof switchAdminView === 'function' && currentAdminView !== '3d') {
+    /* 驗證成功後載入預設 3D 視圖的 iframe。 */
+    if (isHttpOrigin && typeof switchAdminView === 'function') {
       switchAdminView('3d');
     }
     if (role === 'admin') {
