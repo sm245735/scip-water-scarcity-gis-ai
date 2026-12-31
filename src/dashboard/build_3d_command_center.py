@@ -364,6 +364,8 @@ select{max-width:100%}
 .lbl{font-size:10.5px;letter-spacing:2px;color:#7fb2c8;margin:10px 0 4px}
 .row{display:flex;flex-wrap:wrap;gap:5px}
 .row button{font-size:12px;padding:5px 8px}
+#hud-history-slot:empty{display:none}
+#hud.collapsed #hud-history-slot,#hud.collapsed .hud-sub{display:none}
 #hud.collapsed .hud-body,#hud.collapsed .info{display:none}
 .info{margin-top:9px;font-size:12px;line-height:1.65;color:#cfeaf5;
   background:rgba(4,18,32,.72);border:1px solid rgba(56,189,248,.2);border-radius:10px;padding:8px 10px}
@@ -499,7 +501,12 @@ select{max-width:100%}
 .comparison{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin:6px 0;text-align:center;font-size:11px}
 .comparison b{display:block;font-size:17px;color:#fff}
 @media(max-width:1100px){.hb-title{display:none}}
-@media(max-width:960px){#history-bar{display:none}}
+#hud-history-slot #history-bar{position:static;top:auto;right:auto;display:flex;width:100%;max-width:none;
+  margin:8px 0 3px;padding:7px 8px;flex-wrap:wrap;gap:6px;box-sizing:border-box;
+  background:rgba(4,18,32,.68);border-radius:10px;backdrop-filter:none}
+#hud-history-slot #history-bar .hb-title{display:inline;font-size:11.5px;width:100%;margin-bottom:1px}
+#hud-history-slot #history-preset{flex:1 1 170px;min-width:0;max-width:none;font-size:12px}
+#hud-history-slot #history-date{flex:0 0 auto;margin-left:0;font-size:12px;max-width:100%}
 @media (max-width:768px){
   body{font-size:13px}
   #hud{left:8px;right:8px;top:8px;width:auto;max-width:none;padding:9px 10px;
@@ -542,13 +549,14 @@ select{max-width:100%}
   <div class="hud-row">
     <div class="hud-title">
       <h1>水情資訊概要</h1>
-      <div class="hud-sub">
-        <span id="stamp" class="chip">載入中…</span>
-        <button id="info-btn" class="mini" aria-expanded="false" aria-label="說明">ⓘ 說明</button>
-        <button id="fx-btn" class="mini" aria-expanded="false">✨ 特效</button>
-      </div>
     </div>
     <button id="hud-toggle" class="mini" aria-expanded="true">🎛️ 收合</button>
+  </div>
+  <div id="hud-history-slot"></div>
+  <div class="hud-sub">
+    <span id="stamp" class="chip">載入中…</span>
+    <button id="info-btn" class="mini" aria-expanded="false" aria-label="說明">ⓘ 說明</button>
+    <button id="fx-btn" class="mini" aria-expanded="false">✨ 特效</button>
   </div>
   <div id="fx-pop" class="info" hidden>
     <label>自動旋轉<input type="checkbox" data-fx="autoRotate"></label>
@@ -1507,6 +1515,7 @@ async function loadHistory(dateStr){
   el("tabs").querySelector('[data-ctab="overview"]').click();
   cardOpen=true;
   syncCard();
+  if(isMobile()){hud.dataset.open="0";syncHud();}
 }
 preset.onchange=()=>loadHistory(preset.value);
 dateInput.onchange=()=>{
@@ -1662,6 +1671,15 @@ for(const input of document.querySelectorAll("[data-fx]")){
 
 /* ---------------- HUD toggles ---------------- */
 const hud=el("hud");
+const historyBar=el("history-bar"), historySlot=el("hud-history-slot");
+function syncHistoryPlacement(){
+  const compact=window.innerWidth<=960;
+  if(compact){
+    if(historyBar.parentElement!==historySlot) historySlot.appendChild(historyBar);
+  }else{
+    if(historyBar.parentElement!==document.body) document.body.insertBefore(historyBar,hud);
+  }
+}
 function isMobile(){return window.innerWidth<=768;}
 let mobile=isMobile();
 hud.dataset.open=mobile?"0":"1";
@@ -1671,6 +1689,7 @@ function syncHud(){
   el("hud-toggle").textContent=open?"🎛️ 收合":"🎛️ 展開";
   el("hud-toggle").setAttribute("aria-expanded",open?"true":"false");
 }
+syncHistoryPlacement();
 syncHud();
 el("hud-toggle").onclick=()=>{hud.dataset.open=hud.dataset.open==="1"?"0":"1";syncHud();};
 for(const key of ["info","fx"]) el(key+"-btn").onclick=()=>{
@@ -1804,6 +1823,7 @@ function resize(){
   labelHost.style.height=window.innerHeight+"px";
 }
 window.addEventListener("resize",()=>{
+  syncHistoryPlacement();
   const m=isMobile();
   if(m!==mobile){
     mobile=m;
