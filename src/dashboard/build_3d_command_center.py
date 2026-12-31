@@ -494,8 +494,15 @@ select{max-width:100%}
   backdrop-filter:blur(10px);font-size:12px;white-space:nowrap;width:480px;max-width:calc(100vw - 634px)}
 #history-bar.active{border-color:#fbbf24;box-shadow:0 0 14px #fbbf2433}
 #history-preset{flex:1;min-width:0;max-width:none}
-#history-date{margin-left:auto}
-#history-date{color-scheme:dark;background:#0b2238;color:inherit;border:1px solid #35617a;border-radius:6px;padding:4px;font:inherit}
+.date-wrap{position:relative;display:inline-flex;align-items:center;justify-content:center;min-width:112px;height:30px;padding:0 10px;
+  background:#0b2238;border:1px solid #35617a;border-radius:6px;cursor:pointer;flex:0 0 auto;margin-left:auto;transition:border-color .15s,box-shadow .15s}
+.date-wrap:hover,.date-wrap:focus-within{border-color:#5eead4}
+.date-wrap.has-date{border-color:#fbbf24}
+.date-face{font-size:12px;color:#bfe9f7;white-space:nowrap;pointer-events:none;font-variant-numeric:tabular-nums}
+.date-wrap.has-date .date-face{color:#fde68a;font-weight:700}
+#history-date{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;border:0;margin:0;padding:0;
+  -webkit-appearance:none;appearance:none;color-scheme:dark;font-size:16px}
+#history-date::-webkit-calendar-picker-indicator{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;cursor:pointer;opacity:0}
 .hb-title,.verification strong{color:#fcd58c;font-weight:700}
 .verification article{margin-top:8px;padding:8px;background:#102b42;border-radius:8px}
 .comparison{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin:6px 0;text-align:center;font-size:11px}
@@ -505,8 +512,8 @@ select{max-width:100%}
   margin:8px 0 3px;padding:7px 8px;flex-wrap:wrap;gap:6px;box-sizing:border-box;
   background:rgba(4,18,32,.68);border-radius:10px;backdrop-filter:none}
 #hud-history-slot #history-bar .hb-title{display:inline;font-size:11.5px;width:100%;margin-bottom:1px}
-#hud-history-slot #history-preset{flex:1 1 170px;min-width:0;max-width:none;font-size:12px}
-#hud-history-slot #history-date{flex:0 0 auto;margin-left:0;font-size:12px;max-width:100%}
+#hud-history-slot #history-preset{flex:1 1 155px;min-width:0;max-width:none;font-size:12px}
+#hud-history-slot .date-wrap{margin-left:0;max-width:100%}
 @media (max-width:768px){
   body{font-size:13px}
   #hud{left:8px;right:8px;top:8px;width:auto;max-width:none;padding:9px 10px;
@@ -542,7 +549,10 @@ select{max-width:100%}
     <option value="2023-05-30">2023-05-30｜南部枯旱紅燈</option>
     <option value="2024-02-29">2024-02-29｜三園區測試期對照</option>
   </select>
-  <input type="date" id="history-date" min="2014-01-01" max="2026-12-30" aria-label="選擇歷史日期">
+  <span class="date-wrap" id="history-date-wrap">
+    <span class="date-face" id="history-date-face" aria-hidden="true">📅 選擇日期</span>
+    <input type="date" id="history-date" min="2014-01-01" max="2026-12-30" aria-label="選擇歷史日期">
+  </span>
 </div>
 
 <header id="hud" class="card">
@@ -1484,6 +1494,9 @@ let historyRequest=0;
 function syncHistory(){
   const date=state.historyDate??"";
   dateInput.value=date;
+  const dateFace=el("history-date-face"), dateWrap=el("history-date-wrap");
+  if(dateFace) dateFace.textContent=date?"📅 "+date.replace(/-/g,"/"):"📅 選擇日期";
+  if(dateWrap) dateWrap.classList.toggle("has-date",!!date);
   preset.value=date;
   el("history-bar").classList.toggle("active",!!date);
   el("stamp").textContent=date?"歷史回放模式 ・ "+date:liveStamp;
@@ -1518,6 +1531,7 @@ async function loadHistory(dateStr){
   if(isMobile()){hud.dataset.open="0";syncHud();}
 }
 preset.onchange=()=>loadHistory(preset.value);
+dateInput.addEventListener("click",()=>{try{dateInput.showPicker?.();}catch{}});
 dateInput.onchange=()=>{
   if(dateInput.validity.valid) loadHistory(dateInput.value);
   else {dateInput.reportValidity();syncHistory();}
