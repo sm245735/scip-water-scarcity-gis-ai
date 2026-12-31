@@ -1,12 +1,25 @@
 ﻿"""Build the self-contained Taiwan command center snapshot."""
 import json
-from datetime import datetime, timedelta, timezone
+import math
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 if __package__:
     from . import db_bridge
 else:
     import db_bridge
+
+try:
+    if __package__:
+        from . import build_map_prototype as prototype
+    else:
+        import build_map_prototype as prototype
+except Exception:
+    # The map's optional GIS dependencies may be absent offline.
+    prototype = None
+
+STATION_FIELDS = ("stno", "stname", "station_class", "height", "distance_km",
+                  "opened_year", "city", "pair_role")
 
 ROOT = Path(__file__).resolve().parents[2]
 GIS = ROOT / "data/gis_phase0"
@@ -84,6 +97,68 @@ def anchor(geometry):
     return round(lon, 5), round(lat, 5)
 
 
+def clean_json(value):
+    if isinstance(value, dict):
+        return {str(k): clean_json(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [clean_json(v) for v in value]
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def optional_section(name):
+    if prototype is None:
+        return {}
+    try:
+        result = getattr(prototype, name)()
+        return result if isinstance(result, dict) else {}
+    except Exception:
+        return {}
+
+
+def slim_v3(value):
+    if isinstance(value, dict):
+        return {k: slim_v3(v) for k, v in value.items()
+                if k not in ("rows", "recent_actual_30d")}
+    if isinstance(value, list):
+        return [slim_v3(v) for v in value]
+    return value
+
+
+def v3_summary():
+    bundle = slim_v3(optional_section("load_v3_bundle"))
+    # The map loader omits the experiment settings from the summary.
+    if bundle and "meta" not in bundle:
+        try:
+            meta = read_json(ROOT / "data/research/v3_20261227/v3_summary.json")["meta"]
+            bundle["meta"] = {k: v for k, v in meta.items() if k not in ("project_root", "env")}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+    return bundle
+
+
+def drawer_sections():
+    matrix = optional_section("query_matrix_5x5")
+    bulletins = optional_section("query_recent_bulletins")
+    outlook = bulletins.get("national_outlook")
+    usage = optional_section("query_park_water_usage").copy()
+    if "total_cmd" in usage:
+        usage.setdefault("grand_total", usage["total_cmd"])
+    return {
+        "model_registry_by_park": optional_section("query_model_registry"),
+        "matrix_5x5_latest": matrix.get("latest_by_park") or {},
+        "matrix_5x5_history": matrix.get("history_by_park") or {},
+        "bulletins_by_park": {k: v for k, v in bulletins.items() if k != "national_outlook"},
+        "national_outlook": outlook[:5] if isinstance(outlook, list) else [],
+        "m2_audit_meta": optional_section("load_m2_audit_meta"),
+        "v3_bundle": v3_summary(),
+        "park_water_usage": usage,
+    }
+
+
 def payload():
     db = {name: query_rows(sql) for name, sql in QUERIES.items()}
     counties = read_json(GIS / "taiwan_counties.geojson")
@@ -93,6 +168,7 @@ def payload():
     anchors = {f["properties"]["park_id"]: anchor(f["geometry"])
                for f in read_json(GIS / "science_parks.geojson")["features"]}
     parks, reservoirs, edges = [], [], []
+    stations = {}
     for park in read_json(ROOT / "config/parks_config.json")["parks"]:
         pid = park["park_id"]
         lon, lat = anchors[pid]
@@ -106,6 +182,10 @@ def payload():
         parks.append(info)
         for r in park["reservoirs"]:
             rid = r["reservoir_id"]
+            stations[str(rid)] = [
+                {key: station.get(key) for key in STATION_FIELDS}
+                for station in r.get("paired_cwa_stations", [])
+            ]
             low, date = DROUGHT[rid]
             edge = dict(park_id=pid, reservoir_id=rid, name=r["name"], role=r["role"])
             edges.append(edge)
@@ -119,7 +199,8 @@ def payload():
         anchors.keys() <= db[k].keys() for k in ("risk", "usage"))
     return dict(taiwan_counties=counties, reservoirs=reservoirs, parks=parks, supply_edges=edges,
                 generated_at=datetime.now(timezone(timedelta(hours=8))).isoformat(timespec="seconds"),
-                data_mode="live_db" if live else "fallback")
+                data_mode="live_db" if live else "fallback",
+                paired_stations_by_reservoir=stations, **drawer_sections())
 
 
 HTML = r'''<!doctype html>
@@ -185,7 +266,27 @@ select{max-width:100%}
   box-shadow:0 0 8px var(--c);display:inline-block}
 
 /* ---------- detail card ---------- */
-#detail-card{right:14px;bottom:14px;width:290px;padding:11px 12px 12px}
+#detail-card{right:14px;bottom:14px;width:340px;padding:11px 12px 12px;display:flex;flex-direction:column;
+  max-height:calc(100vh - var(--gui-space,70px));box-sizing:border-box}
+@media(min-width:769px){#detail-card.wide{width:480px}}
+#detail-card.collapsed #tabs,#detail-card.collapsed #widen{display:none}
+#tabs{display:flex;gap:2px;margin-top:9px;background:#051627;border-radius:9px;padding:3px}
+#tabs button{flex:auto;padding:6px 2px;font-size:12px;white-space:nowrap;border:0;background:none;color:#96bbd0}
+#tabs [aria-selected=true]{color:#cfffff;background:#16445b;box-shadow:inset 0 -2px #5eead4}
+#detail{max-height:calc(100vh - 205px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;
+  scrollbar-color:#32647d transparent;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;padding-right:4px}
+#detail h3{font-size:13px;color:#a5f3fc;border-top:1px solid var(--edge);margin:12px 0 6px;padding-top:9px}
+#detail a{color:#89dcff;text-underline-offset:3px}
+#detail article{padding:7px 0;border-bottom:1px solid #ffffff19}
+#detail small{display:block;color:#9fc2d6;font-size:11px}
+#detail table{width:100%;font-size:11px;border-collapse:collapse;text-align:right;table-layout:fixed}
+#detail th,#detail td{padding:4px 2px;border-bottom:1px solid #ffffff12}
+#detail th{color:#91c5da;background:#103047}
+#detail :is(td,th):first-child{text-align:left;width:31%}
+#detail .badge{display:inline-block;border-radius:5px;padding:1px 5px;font-size:11px;background:#19465d;color:white}
+.matrix{display:grid;grid-template-columns:24px repeat(5,1fr);gap:4px;text-align:center;color:#9fc2d6;font-size:11px;padding:4px}
+.matrix b{border-radius:4px;line-height:22px}
+.matrix .current{outline:2px solid white;box-shadow:0 0 10px white}
 #detail-card.collapsed .dc-body,#detail-card.collapsed .rain-btn{display:none}
 .dc-head{display:flex;gap:6px;align-items:center}
 .dc-head select{flex:1;min-width:0;font-size:12.5px}
@@ -241,7 +342,6 @@ select{max-width:100%}
 .lg-i{display:inline-flex;align-items:center;gap:3px;color:#cfe9f4}
 .lg-i b{width:9px;height:9px;border-radius:2px;background:var(--c);display:inline-block;
   box-shadow:0 0 7px var(--c)}
-.lg-hint{margin-top:6px;padding-top:5px;border-top:1px dashed rgba(120,190,215,.2);color:#9dc7d8;font-size:11px}
 
 /* ---------- 3D labels ---------- */
 #labels{position:fixed;inset:0;z-index:3;pointer-events:none;overflow:hidden}
@@ -269,7 +369,8 @@ select{max-width:100%}
   #hud.collapsed{right:auto;padding:4px}
   #hud.collapsed .hud-title{display:none}
   #hud-toggle{padding:9px 13px;font-size:13px;white-space:nowrap}
-  #detail-card{left:8px;right:8px;bottom:8px;top:auto;width:auto;max-height:44vh;overflow:auto;padding:9px 10px}
+  #detail-card{left:8px;right:8px;bottom:8px;top:auto;width:auto;max-height:54vh;padding:9px 10px}
+  #widen{display:none}
   #legend{display:none}
   .lil-gui.root{display:none !important}
   .row button{font-size:11.5px;padding:4px 7px}
@@ -298,7 +399,7 @@ select{max-width:100%}
   <div id="info-box" class="info" hidden>
     <b>白話說明：</b>
     <b>水柱</b>＝水庫的蓄水率，越高代表水越充足；顏色由藍→綠→黃→橘→紅代表愈來愈缺水。<br>
-    <b>園區光柱與光環</b>＝本研究建構之 5×5 缺水風險矩陣（1–25 分，五級分色對齊經濟部水利署水情燈號：藍燈最安全、紅燈最危急）。<br>
+    <b>園區光柱與光環</b>＝本研究建構之 5×5 缺水風險矩陣，五級分色對齊經濟部水利署水情燈號（1–25 分，藍燈最安全、紅燈最危急）。<br>
     <b>「2021 百年大旱」</b>是用水庫 2021 年 5 月的歷史最低蓄水率重播，僅為模擬對照，不是即時資料。
     <div class="key">
       <b>圖例：</b>蓄水率 <span style="color:#60a5fa">≥70%</span> /
@@ -320,7 +421,14 @@ select{max-width:100%}
 <aside id="detail-card" class="card">
   <div class="dc-head">
     <select id="sites" aria-label="選擇水庫或園區"></select>
-    <button id="dc-toggle" class="mini">收合</button>
+    <button id="widen" class="mini">⤢ 加寬</button>
+    <button id="detail-toggle" class="mini">收合</button>
+  </div>
+  <div role="tablist" id="tabs" aria-label="分析內容">
+    <button role="tab" data-ctab="overview" aria-selected="true">概覽</button>
+    <button role="tab" data-ctab="ml">ML 模型</button>
+    <button role="tab" data-ctab="llm">新聞文本</button>
+    <button role="tab" data-ctab="detail">水庫與測站</button>
   </div>
   <div class="dc-body" id="detail" aria-live="polite">正在載入地圖…</div>
   <button id="rain-btn" class="rain-btn">💧 觸發降雨物理波紋</button>
@@ -360,7 +468,7 @@ import GUI from "lil-gui";
 
 const el=id=>document.getElementById(id);
 const data=JSON.parse(el("cc3d-data").textContent);
-const state=window.__CC3D_STATE__={focusedPark:null,
+const state=window.__CC3D_STATE__={focusedPark:null,activeTab:"overview",
   ready:false,data:data,mode:"realtime",paused:false,selected:0,selectedTarget:null,
   frames:0,physicsTicks:0,reservoirCount:data.reservoirs.length,parkCount:data.parks.length,rates:[]
 };
@@ -511,6 +619,7 @@ data.taiwan_counties.features.forEach(feature=>{
   mesh.castShadow=true;
   mesh.receiveShadow=true;
   mesh.userData.county=cname;
+  mesh.userData.baseColor=mat.color.clone();
   scene.add(mesh);
   countyMeshes.push(mesh);
   const addLine=(ring,y,color,opacity)=>{
@@ -521,7 +630,7 @@ data.taiwan_counties.features.forEach(feature=>{
   };
   for(const poly of (g.type==="Polygon"?[g.coordinates]:g.coordinates)){
     addLine(poly[0],0.045,0x38bdf8,far?0.24:0.45);
-    addLine(poly[0],depth+0.035,0x67e8f9,far?0.24:0.78);
+    addLine(poly[0],depth+0.035,0x7dd3fc,far?0.24:0.88);
   }
 });
 
@@ -732,7 +841,7 @@ function simulationDetail(park,score,light){
   if(state.mode==="drought_2021"){
     const {worst,threshold}=droughtRule(park);
     basis="2021/4–6 各水庫最低蓄水率組合情境（非同一天實測）";
-    if(worst) basis+="<br>"+worst.name+" "+worst.min_2021_rate+"%（"+(worst.min_2021_date??"—")+"）";
+    if(worst) basis+="<br>"+esc(worst.name)+" "+esc(worst.min_2021_rate)+"%（"+esc(worst.min_2021_date)+"）";
     rule=worst?"轄下最乾水庫 "+threshold:"無最低蓄水率資料，採預設分數";
   }else{
     const rain=state.mode==="rain_boost";
@@ -740,10 +849,96 @@ function simulationDetail(park,score,light){
     rule=(live==null?"預設 12 分":"即時分數")+(rain?" × 0.45，四捨五入，最低 1 分":" + 9，最高 25 分");
   }
   const reference=live==null?"即時分數缺資料":
-    riskLight(live).label+" "+live+"/25（可能性 "+fmt(park.likelihood_level,0)+" × 衝擊 "+
+    riskLight(live).label+" "+esc(live)+"/25（可能性 "+fmt(park.likelihood_level,0)+" × 衝擊 "+
     fmt(park.impact_level,0)+"，14 日枯水機率 "+(park.prob_lt30==null?"—":fmt(park.prob_lt30*100,1)+"%")+"）";
   return '<div class="dc-sub">模擬依據</div>'+basis+"<p>"+rule+"，觸發"+light.label+"模擬警示 "+score+"/25</p>"+
-    '<div class="info" style="color:#9cb6c8">即時模型基準（非模擬）<br>目標日 '+(park.target_date??"—")+"："+reference+"</div>";
+    '<div class="info" style="color:#9cb6c8">即時模型基準（非模擬）<br>目標日 '+esc(park.target_date)+"："+reference+"</div>";
+}
+function esc(s){
+  return String(s??"—").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function link(url,title,optional=false){
+  const label=esc(title);
+  if(typeof url==="string"&&/^https?:\/\/[^\s/]/i.test(url)&&URL.canParse(url))
+    return '<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">'+label+'</a>';
+  return optional?"":label;
+}
+const heading=t=>"<h3>"+esc(t)+"</h3>";
+const muted=t=>"<small>"+esc(t)+"</small>";
+const kv=(k,v)=>'<div class="kv"><span>'+esc(k)+'</span><b>'+esc(v)+'</b></div>';
+const palette=["#1d5b9b","#15803d","#eab308","#ea580c","#dc2626"];
+const paint=i=>' style="background:'+(palette[i-1]??"#19465d")+';color:'+(Number(i)===3?"#172030":"white")+'"';
+const badge=(text,i)=>'<span class="badge"'+paint(i)+'>'+esc(text)+'</span>';
+const impact=i=>badge("I"+fmt(i,0),i);
+const list=(rows,render)=>rows?.length?rows.map(render).join(""):muted("暫無資料");
+function table(headers,rows){
+  if(!rows?.length) return muted("暫無資料");
+  return "<table><thead><tr>"+headers.map(h=>"<th>"+esc(h)+"</th>").join("")+
+    "</tr></thead><tbody>"+rows.map(row=>"<tr>"+row.map(cell=>"<td>"+cell+"</td>").join("")+"</tr>").join("")+"</tbody></table>";
+}
+function usage(id){
+  const g=data.park_water_usage,u=g?.by_park?.[id];
+  return u?kv("國科會 G-1",g.latest_roc_label)+kv("日用水量",fmt(u.latest_total_cmd,0)+" m³/日")+
+    kv("再生水",fmt(u.latest_reclaimed_cmd,0)+" m³/日（"+fmt(u.latest_reclaimed_pct)+"%）"):muted("國科會 G-1 暫無資料");
+}
+function matrix(p){
+  const L=Number(p.likelihood_level),I=Number(p.impact_level);
+  let grid='<div class="matrix"><span></span>';
+  for(let i=1;i<=5;i++) grid+="<span>I"+i+"</span>";
+  for(let l=5;l>=1;l--){
+    grid+="<span>L"+l+"</span>";
+    for(let i=1;i<=5;i++){
+      const n=l*i;
+      grid+='<b class="'+(l===L&&i===I?"current":"")+'"'+paint(Math.min(5,1+Math.floor(n/5)))+'>'+n+'</b>';
+    }
+  }
+  return heading("5×5 風險矩陣")+kv("即時基準 (L×I)",L&&I?L+" × "+I+" = "+L*I:"—")+grid+"</div>";
+}
+const flag=v=>v==null?"—":v?"通過":"未通過";
+function models(id){
+  const horizons=data.v3_bundle?.experiment1_retrain?.parks?.[id]?.horizons;
+  const registry=data.model_registry_by_park?.[id];
+  const qc=data.m2_audit_meta?.qc_reservoirs?.filter(r=>r.park_id===id);
+  return heading("v3 四模型績效（h7／h14）")+[7,14].map(h=>{
+    const run=horizons?.[h];
+    return muted("h"+h+" · "+(run?.weather_rule_used??"—")+" · 測試筆數 "+fmt(run?.n_test,0))+
+      table(["預測期／模型","MAE (pp)","RMSE (pp)","MAPE (%)"],Object.entries(run?.models??{}).map(([name,m])=>
+        ["h"+h+"／"+esc(name),fmt(m.test?.mae_pp,2),fmt(m.test?.rmse_pp,2),fmt(m.test?.mape_pct,2)]));
+  }).join("")+'<h3>risk.model_registry 模型登錄 <button class="mini-tip" data-tip="列出各預測期的主力模型（champion）與候選模型（challenger），以及驗證誤差和品質檢查結果。">ⓘ</button></h3>'+
+    table(["角色","期別","RMSE (pp)","QC","訓練日"],registry?.map(r=>[badge(r.role), "h"+esc(r.horizon),
+      fmt(r.val_rmse,2),flag(r.qc_passed),esc(r.last_trained_at?.slice(0,10))]))+
+    heading("6 道品質閘門攔截摘要")+table(["水庫","G2錯位","G3跳變","G4 CQD","隔離","G6"],qc?.map(r=>
+      [esc(r.reservoir_name),fmt(r.gate2_obs_date_mismatch),fmt(r.gate3_single_day_jumps),
+       fmt(r.gate4_cqd_discrepancies),fmt(r.quarantine_records),flag(r.gate6_all_bit_exact)]));
+}
+const factors=r=>fmt(r.likelihood_level)+"×"+fmt(r.impact_level);
+function news(id){
+  const m=data.matrix_5x5_latest?.[id],k=data.m2_audit_meta?.kappa_report;
+  return heading("最新 5×5 衝擊評分依據")+(m?impact(m.impact_level)+" <b>"+factors(m)+" = "+fmt(m.risk_score)+"</b><p>"+
+    esc(m.evidence_quote)+"</p>"+link(m.source_url,"原文連結 ↗",true):muted("暫無資料"))+
+    heading("三方盲測一致性")+(k?badge(fmt(k.n_compared)+" 筆")+" "+badge("完全一致 "+fmt(k.exact_agreement_rate==null?null:k.exact_agreement_rate*100)+"%")+
+    " "+badge("κ "+fmt(k.kappa_unweighted,3)):muted("暫無資料"))+
+    heading("最新水情與氣象新聞")+list(data.bulletins_by_park?.[id]?.slice(0,8),r=>
+      "<article>"+impact(r.impact_level)+" "+esc(r.published_date)+" · "+esc(r.source_name)+"<br>"+link(r.url,r.title)+
+      muted(r.impact_rationale)+"</article>")+
+    heading("近 6 筆歷史 5×5 紀錄")+table(["日期","h","L×I","分數","燈號"],data.matrix_5x5_history?.[id]?.slice(0,6).map(r=>
+      [esc(r.score_date),esc(r.horizon),factors(r),fmt(r.risk_score),esc(r.alert_light)]))+
+    heading("氣象署長期展望")+list(data.national_outlook?.slice(0,3),r=>"<article>"+muted(r.published_date)+link(r.url,r.title)+"</article>");
+}
+function water(p,selected){
+  const id=p.park_id,g=data.park_water_usage,u=g?.by_park?.[id];
+  const supply=supplyFor(p).sort((a,b)=>Number(b===selected)-Number(a===selected));
+  return heading("園區供水水庫明細")+list(supply,r=>{
+    const idx=reservoirIndex(r);
+    return '<article><div class="dc-row"><b>'+esc(r.name)+' · '+fmt(state.rates[idx])+'%</b><button class="mini" data-fly="'+
+      (idx+data.parks.length)+'">飛往水庫</button></div>'+muted(modes[state.mode].label+" · 2021 最低 "+fmt(r.min_2021_rate)+"%")+
+      muted("即時有效蓄水量／容量 "+fmt(r.effective_storage,0)+" / "+fmt(r.effective_capacity,0)+" 萬 m³")+"</article>";
+  })+heading("國科會 G-1 官方每日用水量")+usage(id)+muted(u?.reclaimed_note)+
+    heading("113–115 年趨勢（m³/日）")+table(["民國年","園區日均","主園區日均"],u?.yearly_avg?.filter(y=>y.roc_year>=113&&y.roc_year<=115)
+      .map(y=>[esc(y.roc_year),fmt(y.total_avg_cmd,0),fmt(y.main_avg_cmd,0)]))+link(g?.source_url,"國科會 G-1 來源 ↗",true)+
+    heading("已配對 CWA CODiS 氣象／雨量測站")+list(supply,r=>'<div class="tag live">'+esc(r.name)+'</div>'+
+      list(data.paired_stations_by_reservoir?.[String(r.reservoir_id)],s=>"<article>"+badge(s.station_class==="rain_only"?"雨量站":"氣象站")+
+      " "+esc(s.stno)+" "+esc(s.stname)+muted("海拔 "+fmt(s.height)+" m · "+fmt(s.distance_km,2)+" km · "+(s.opened_year??"—")+" 設站")+"</article>"));
 }
 function select(i){
   state.selected=i;
@@ -751,8 +946,16 @@ function select(i){
   const s=sites[i];
   if(!s) return;
   const box=el("detail");
+  box.scrollTop=0;
+  state.selectedTarget={kind:s.reservoir_id?"reservoir":"park",id:s.reservoir_id??s.park_id,name:s.name};
+  if(state.activeTab!=="overview"){
+    const p=data.parks.find(p=>p.park_id===s.park_id);
+    if(!p){box.textContent="暫無所屬園區資料";return;}
+    box.innerHTML=(s.reservoir_id?'<span class="tag live">所屬園區：'+esc(p.name)+'</span>':"")+
+      (state.activeTab==="ml"?models(p.park_id):state.activeTab==="llm"?news(p.park_id):water(p,s));
+    return;
+  }
   if(!s.reservoir_id){
-    state.selectedTarget={kind:"park",id:s.park_id,name:s.name};
     const score=scenarioScore(s);
     const lt=riskLight(score);
     const simulated=state.mode!=="realtime";
@@ -764,18 +967,16 @@ function select(i){
       const lv=storageLevel(state.rates[idx]??r.storage_rate??0);
       const mini=SHORT[r.reservoir_id]||r.name;
       return "<button data-idx=\""+(data.parks.length+idx)+"\" style=\"border-color:"+hex(lv.color)+
-        ";color:"+hex(lv.glow)+"\">"+mini+" "+fmt(state.rates[idx]??r.storage_rate,1)+"%</button>";
+        ";color:"+hex(lv.glow)+"\">"+esc(mini)+" "+fmt(state.rates[idx]??r.storage_rate,1)+"%</button>";
     }).join("");
     box.innerHTML=
-      "<div class=\"dc-row\"><span class=\"dc-name\">"+s.name+"</span>"+
+      "<div class=\"dc-row\"><span class=\"dc-name\">"+esc(s.name)+"</span>"+
       "<span class=\"pill\" style=\"--c:"+hex(lt.color)+"\">"+lt.label+" "+score+"/25</span></div>"+
       "<span class=\"tag "+(simulated?"sim":"live")+"\">"+(simulated?"情境模擬警示":"即時狀況 14 日 5×5")+"</span>"+
       (simulated?simulationDetail(s,score,lt):"<div class=\"kv\"><span>風險成因</span><b>可能性 "+fmt(s.likelihood_level,0)+" × 衝擊 "+fmt(s.impact_level,0)+"</b></div>"+
       "<div class=\"kv\"><span>14 日後枯水機率</span><b>"+fmt((s.prob_lt30??0)*100,1)+"%</b></div>"+
-      "<div class=\"kv\"><span>評估目標日</span><b>"+(s.target_date??"—")+"</b></div>")+
-      "<div class=\"kv\"><span>日用水量</span><b>"+fmt(s.usage_cmd,0)+" m³/日</b></div>"+
-      "<div class=\"kv\"><span>再生水</span><b>"+fmt(s.reclaimed_cmd,0)+" m³/日（"+fmt(s.reclaimed_pct,1)+"%）</b></div>"+
-      "<div class=\"kv\"><span>用水月份</span><b>"+(s.period_month?s.period_month.slice(0,7).replace("-","/"):"—")+"</b></div>"+
+      "<div class=\"kv\"><span>評估目標日</span><b>"+esc(s.target_date)+"</b></div>")+
+      usage(s.park_id)+matrix(s)+
       "<div class=\"dc-sub\">供水水庫（點擊跳轉）</div><div class=\"chips\">"+chips+"</div>"+
       "<p class=\"note\">"+(simulated?"此分數為「"+modes[state.mode].label+"」的模擬結果，僅供情境對照。":
         "此分數為本研究 14 日 5×5 缺水風險矩陣之即時評估值（五級分色對齊經濟部水利署水情燈號）。")+"</p>";
@@ -783,24 +984,23 @@ function select(i){
       b.onclick=()=>{const idx=Number(b.dataset.idx);focusSite(idx);};
     });
   }else{
-    state.selectedTarget={kind:"reservoir",id:s.reservoir_id,name:s.name};
     const idx=reservoirIndex(s);
     const rate=state.rates[idx]??s.storage_rate??0;
     const lv=storageLevel(rate);
     const parkName=(data.parks.find(p=>p.park_id===s.park_id)||{}).name??"—";
     const min=s.min_2021_rate==null?0:s.min_2021_rate;
     box.innerHTML=
-      "<div class=\"dc-row\"><span class=\"dc-name\">"+(SHORT[s.reservoir_id]||s.name)+
-      "<small style=\"font-size:11px;color:#8fbfd2\"> "+s.name+"</small></span>"+
+      "<div class=\"dc-row\"><span class=\"dc-name\">"+esc(SHORT[s.reservoir_id]||s.name)+
+      "<small style=\"font-size:11px;color:#8fbfd2\"> "+esc(s.name)+"</small></span>"+
       "<span class=\"pill\" style=\"--c:"+hex(lv.color)+"\">"+lv.label+"</span></div>"+
       "<div class=\"hero\" style=\"color:"+hex(lv.glow)+"\">"+fmt(rate,1)+"<small>%</small></div>"+
       "<div class=\"bar\"><i style=\"width:"+clamp(rate,0,100)+"%;background:"+hex(lv.color)+";color:"+hex(lv.glow)+"\"></i>"+
       "<span class=\"mark\" style=\"left:"+clamp(min,0,100)+"%\" title=\"2021 最低\"></span></div>"+
-      "<div class=\"barlab\"><span>目前情境 "+fmt(rate,1)+"%</span><span>2021 最低 "+fmt(min,1)+"%（"+(s.min_2021_date??"—")+"）</span></div>"+
+      "<div class=\"barlab\"><span>目前情境 "+fmt(rate,1)+"%</span><span>2021 最低 "+fmt(min,1)+"%（"+esc(s.min_2021_date)+"）</span></div>"+
       "<div class=\"kv\" style=\"margin-top:6px\"><span>有效蓄水量</span><b>"+fmt(s.effective_storage,0)+" / "+fmt(s.effective_capacity,0)+" 萬 m³</b></div>"+
-      "<div class=\"kv\"><span>觀測日期 <button type=\"button\" class=\"mini-tip\" data-tip=\"經濟部水利署（Water Resources Agency, WRA）自動化取得資料\" aria-label=\"資料來源說明\">ⓘ</button></span><b>"+(s.obs_date??"—")+"</b></div>"+
-      "<div class=\"kv\"><span>供應園區</span><b>"+parkName+"</b></div>"+
-      "<div class=\"kv\"><span>供水角色</span><b>"+(s.role??"—")+"</b></div>"+
+      "<div class=\"kv\"><span>觀測日期 <button type=\"button\" class=\"mini-tip\" data-tip=\"經濟部水利署（Water Resources Agency, WRA）自動化取得資料\" aria-label=\"資料來源說明\">ⓘ</button></span><b>"+esc(s.obs_date)+"</b></div>"+
+      "<div class=\"kv\"><span>供應園區</span><b>"+esc(parkName)+"</b></div>"+
+      "<div class=\"kv\"><span>供水角色</span><b>"+esc(s.role)+"</b></div>"+
       "<p class=\"note\">黃色標記＝2021 年 5 月大旱時的最低蓄水率。</p>";
   }
 }
@@ -829,7 +1029,7 @@ function updateSummary(){
     hex(lv.glow)+"\">"+fmt(avg,1)+"%</b></div><div class=\"sum-parks\">";
   for(const o of parks){
     const lt=o.light||riskLight(scenarioScore(o.p));
-    html+="<span class=\"sum-park\" style=\"--c:"+hex(lt.glow)+"\"><i></i>"+o.p.name+" "+
+    html+="<span class=\"sum-park\" style=\"--c:"+hex(lt.glow)+"\"><i></i>"+esc(o.p.name)+" "+
       (o.score!=null?o.score:scenarioScore(o.p))+"/25</span>";
   }
   el("summary").innerHTML=html+"</div>";
@@ -838,7 +1038,12 @@ function setMode(mode){
   if(!Object.hasOwn(modes,mode)) return;
   state.mode=mode;
   const tint=mode==="realtime"?0x0a2538:mode==="rain_boost"?0x075075:0x60300c;
-  for(const mesh of countyMeshes) mesh.material.emissive.setHex(tint);
+  const dry=mode==="drought_2021"||mode==="dry_shock";
+  const amber=new T.Color(0x4d3420);
+  for(const mesh of countyMeshes){
+    mesh.material.emissive.setHex(tint).lerp(amber,dry?0.5:0);
+    mesh.material.color.copy(mesh.userData.baseColor).lerp(amber,dry?0.82:0);
+  }
   const cfg=modes[mode];
   state.rates=data.reservoirs.map(r=>{
     if(mode==="drought_2021") return clamp(r.min_2021_rate??r.storage_rate??0,0,100);
@@ -855,7 +1060,7 @@ function setMode(mode){
     o.ripple.material.color.set(mode==="rain_boost"?0x38bdf8:lv.glow);
     o.pulse=1;
     const short=SHORT[o.r.reservoir_id]||o.r.name;
-    o.label.innerHTML="<b>"+short+"</b> "+fmt(state.rates[i],1)+"%";
+    o.label.innerHTML="<b>"+esc(short)+"</b> "+fmt(state.rates[i],1)+"%";
   });
   applyParkVisuals();
   for(const b of el("modes").children) b.setAttribute("aria-pressed",b.dataset.mode===mode);
@@ -955,6 +1160,11 @@ gui.add(opts,"terrain").name("地形高度").min(0.4).max(1.8).step(0.05).onChan
 });
 gui.add(opts,"rain").name("觸發降雨物理");
 gui.close();
+gui.domElement.style.maxHeight="40vh";
+gui.domElement.style.overflowY="auto";
+new ResizeObserver(()=>{
+  document.documentElement.style.setProperty("--gui-space",(gui.domElement.offsetHeight+40)+"px");
+}).observe(gui.domElement);
 
 /* ---------------- HUD toggles ---------------- */
 const hud=el("hud");
@@ -979,11 +1189,25 @@ const card=el("detail-card");
 let cardOpen=!isMobile();
 function syncCard(){
   card.classList.toggle("collapsed",!cardOpen);
-  el("dc-toggle").textContent=cardOpen?"收合":"展開詳情";
+  el("detail-toggle").textContent=cardOpen?"收合":"展開詳情";
 }
 cardOpen=!isMobile();
 syncCard();
-el("dc-toggle").onclick=()=>{cardOpen=!cardOpen;syncCard();};
+el("detail-toggle").onclick=()=>{cardOpen=!cardOpen;syncCard();};
+el("widen").onclick=e=>{
+  e.currentTarget.textContent=card.classList.toggle("wide")?"⤡ 還原":"⤢ 加寬";
+};
+for(const tab of el("tabs").children){
+  tab.onclick=()=>{
+    state.activeTab=tab.dataset.ctab;
+    for(const item of el("tabs").children) item.setAttribute("aria-selected",item===tab);
+    select(state.selected);
+  };
+}
+el("detail").onclick=e=>{
+  const fly=e.target.closest("[data-fly]");
+  if(fly) focusSite(Number(fly.dataset.fly));
+};
 el("rain-btn").onclick=()=>burstRain();
 
 /* ---------------- offline tooltip (Tippy-style, zero CDN) ---------------- */
@@ -1011,6 +1235,12 @@ function showTip(target){
   let left=r.left+r.width/2-tw/2;
   left=Math.max(8,Math.min(left,window.innerWidth-tw-8));
   let top=r.top-th-9;
+  if(card.contains(target)){
+    if(r.left>=tw+18){
+      left=r.left-tw-10;
+      top=r.top+(r.height-th)/2;
+    }else top=r.bottom+8;
+  }
   if(top<8) top=r.bottom+9;
   top=Math.max(8,Math.min(top,window.innerHeight-th-8));
   tipEl.style.left=left+"px";
@@ -1089,8 +1319,31 @@ function place({anchor,label:node,offset:off,fade}){
   const y=(-proj.y*0.5+0.5)*window.innerHeight+off[1];
   const marginX=Math.max(48,node.offsetWidth/2+8);
   const marginY=node.offsetHeight/2+8;
-  node.style.left=clamp(x,marginX,innerWidth-marginX)+"px";
-  node.style.top=clamp(y,marginY,innerHeight-marginY)+"px";
+  return {node,x:clamp(x,marginX,innerWidth-marginX),y:clamp(y,marginY,innerHeight-marginY),
+    w:marginX-5,h:marginY-5};
+}
+function updateLabels(){
+  if(!opts.labels) return;
+  const boxes=[...reservoirs,...parks].map(place).filter(Boolean);
+  for(let pass=0;pass<8;pass++){
+    let moved=false;
+    for(let i=0;i<boxes.length;i++) for(let j=i+1;j<boxes.length;j++){
+      const a=boxes[i],b=boxes[j];
+      const dx=a.w+b.w-Math.abs(a.x-b.x),dy=a.h+b.h-Math.abs(a.y-b.y);
+      if(dx<=0||dy<=0) continue;
+      const vertical=dy<=dx,key=vertical?"y":"x",size=vertical?"h":"w";
+      const [lo,hi]=a[key]<=b[key]?[a,b]:[b,a];
+      const gap=lo[size]+hi[size],limit=(vertical?innerHeight:innerWidth)-hi[size]-5;
+      lo[key]=clamp((lo[key]+hi[key]-gap)/2,lo[size]+5,limit-gap);
+      hi[key]=lo[key]+gap;
+      moved=true;
+    }
+    if(!moved) break;
+  }
+  for(const {node,x,y} of boxes){
+    node.style.left=x+"px";
+    node.style.top=y+"px";
+  }
 }
 
 /* ---------------- animation loop ---------------- */
@@ -1207,8 +1460,8 @@ function frame(now){
       mat.opacity=(animated?mat.opacity:mat.userData.baseOpacity)*o.fade;
     }
     if(o.halo) o.halo.intensity*=o.fade;
-    place(o);
   }
+  updateLabels();
   for(const f of flows){
     const dim=state.focusedPark&&f.parkId!==state.focusedPark;
     f.fade=T.MathUtils.lerp(f.fade??1,dim?0.14:1,blend);
@@ -1231,7 +1484,7 @@ requestAnimationFrame(frame);
 
 
 def build(output=OUTPUT):
-    data = payload()
+    data = clean_json(payload())
     raw = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(HTML.replace("__DATA__", raw.replace("</", r"<\/")), encoding="utf-8")

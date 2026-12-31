@@ -3,6 +3,7 @@ import json
 import re
 import threading
 import unittest
+from datetime import date
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -77,6 +78,41 @@ class RoutingTests(unittest.TestCase):
 
 
 class BuilderTests(unittest.TestCase):
+    def test_drawer_payload(self):
+        with TemporaryDirectory() as tmp, patch.object(builder.db_bridge, "query_json", side_effect=OSError), \
+                patch.object(builder, "prototype") as source:
+            source.query_model_registry.return_value = {"hsinchu": [{"score": float("nan")}]}
+            source.query_matrix_5x5.return_value = {
+                "latest_by_park": {"hsinchu": {"date": date(2026, 12, 31)}},
+                "history_by_park": {"hsinchu": [{"risk_score": 4}]},
+            }
+            source.query_recent_bulletins.return_value = {"hsinchu": [], "national_outlook": list(range(7))}
+            source.load_m2_audit_meta.return_value = {"qc_reservoirs": []}
+            source.query_park_water_usage.return_value = {"total_cmd": 10}
+            source.load_v3_bundle.return_value = {
+                "backtest_2021": {"hsinchu": {"days": 304, "rows": ["x" * 600000]}}
+            }
+            out = Path(tmp) / "snapshot.html"
+            snapshot = builder.build(out)
+            self.assertLess(out.stat().st_size, 600000)
+            html = out.read_text(encoding="utf8")
+        self.assertNotRegex(html, r"""(?i)<(?:script|link)\b[^>]*(?:src|href)\s*=\s*["']?(?:https?:)?//""")
+        data = json.loads(html.split('type="application/json">')[1].split("</script>")[0])
+        self.assertEqual(data, snapshot)
+        self.assertIsNone(data["model_registry_by_park"]["hsinchu"][0]["score"])
+        self.assertEqual(data["matrix_5x5_latest"]["hsinchu"]["date"], "2026-12-31")
+        self.assertEqual(data["matrix_5x5_history"]["hsinchu"], [{"risk_score": 4}])
+        self.assertEqual(data["bulletins_by_park"], {"hsinchu": []})
+        self.assertEqual(data["national_outlook"], list(range(5)))
+        self.assertEqual(data["m2_audit_meta"], {"qc_reservoirs": []})
+        self.assertEqual(data["park_water_usage"]["grand_total"], 10)
+        self.assertEqual(data["v3_bundle"]["backtest_2021"]["hsinchu"], {"days": 304})
+        stations = data["paired_stations_by_reservoir"]
+        self.assertEqual(set(stations), set(map(str, builder.DROUGHT)))
+        self.assertTrue(stations["23"][0]["stno"])
+        self.assertEqual(set(stations["23"][0]), set(builder.STATION_FIELDS))
+
+    @patch.object(builder, "prototype", None)
     def test_offline(self):
         with TemporaryDirectory() as tmp, patch.object(builder.db_bridge, "query_json", side_effect=OSError):
             out = Path(tmp) / "snapshot.html"

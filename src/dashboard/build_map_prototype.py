@@ -1913,8 +1913,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   <div class="shell" id="app-shell">
     <nav class="sidebar" id="app-sidebar" aria-label="主導覽側邊欄">
       <div class="sb-group-title">風險監控</div>
-      <button type="button" class="sb-item active" data-view="map" aria-current="page"><span class="sb-ico">🗺️</span><span class="sb-label">風險監控地圖</span></button>
       <button type="button" class="sb-item" data-view="3d"><span class="sb-ico">🧊</span><span class="sb-label">3D 水資源指揮中心</span></button>
+      <button type="button" class="sb-item active" data-view="map" aria-current="page"><span class="sb-ico">🗺️</span><span class="sb-label">2D 街道圖對照</span></button>
       <button type="button" class="sb-item" data-view="news"><span class="sb-ico">📰</span><span class="sb-label">水情與氣象新聞</span></button>
 
       <div id="sb-admin-section" hidden>
@@ -5686,6 +5686,12 @@ async function bootAuth() {
     setThesisLink('/thesis');
     renderUserChip(user);
     applyRolePermissions(user);
+    /* HTTP 模式（Docker / https://tw-water-risk.site/）預設登陸視圖改為「3D 水資源指揮中心」。
+       刻意放在 applyRolePermissions(user) 之後，確保 #frame-3d 僅在身分驗證確認後才載入；
+       file:// 離線預覽不受影響，仍由 currentAdminView = 'map' 直接開啟 2D 地圖。 */
+    if (isHttpOrigin && typeof switchAdminView === 'function' && currentAdminView !== '3d') {
+      switchAdminView('3d');
+    }
     if (role === 'admin') {
       const pill = adminById('backend-status-pill');
       if (pill) { pill.hidden = false; pill.style.display = ''; }

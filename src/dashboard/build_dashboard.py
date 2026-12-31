@@ -101,6 +101,33 @@ def read_json_safe(path: Path) -> dict[str, Any]:
         return {}
 
 
+def run_dashboard_query(sql: str) -> subprocess.CompletedProcess:
+    pg_host = os.environ.get("PGHOST", "").strip()
+    cmd = (
+        [
+            "psql", "-h", pg_host, "-p", os.environ.get("PGPORT", "5432"),
+            "-U", os.environ.get("PGUSER", "thesis"),
+            "-d", os.environ.get("PGDATABASE", "thesis_recovery"),
+            "-X", "-t", "-A", "-v", "ON_ERROR_STOP=1",
+        ]
+        if pg_host
+        else [
+            "docker", "exec", "-i", "thesis-recovery-db-1",
+            "psql", "-U", "thesis", "-d", "thesis_recovery",
+            "-X", "-t", "-A", "-v", "ON_ERROR_STOP=1",
+        ]
+    )
+    return subprocess.run(
+        cmd,
+        input=sql,
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        timeout=15,
+        check=False,
+    )
+
+
 def query_db_summary() -> dict[str, Any]:
     """透過 docker exec 唯讀查詢 thesis-recovery-db-1 狀態與年度統計。"""
     info: dict[str, Any] = {
@@ -201,30 +228,7 @@ def query_db_summary() -> dict[str, Any]:
     );
     """
     try:
-        pg_host = os.environ.get("PGHOST", "").strip()
-        cmd = (
-            [
-                "psql", "-h", pg_host, "-p", os.environ.get("PGPORT", "5432"),
-                "-U", os.environ.get("PGUSER", "thesis"),
-                "-d", os.environ.get("PGDATABASE", "thesis_recovery"),
-                "-t", "-A", "-v", "ON_ERROR_STOP=1",
-            ]
-            if pg_host
-            else [
-                "docker", "exec", "-i", "thesis-recovery-db-1",
-                "psql", "-U", "thesis", "-d", "thesis_recovery",
-                "-t", "-A", "-v", "ON_ERROR_STOP=1",
-            ]
-        )
-        proc = subprocess.run(
-            cmd,
-            input=sql,
-            text=True,
-            encoding="utf-8",
-            capture_output=True,
-            timeout=15,
-            check=False,
-        )
+        proc = run_dashboard_query(sql)
         if proc.returncode == 0 and proc.stdout.strip():
             # psql 輸出可能含換行，直接抓第一個 '{' 到最後一個 '}' 區段
             raw_out = proc.stdout.strip()
@@ -628,6 +632,54 @@ def load_v3_cross_region() -> dict[str, Any]:
     }
 
 
+def load_regional_data() -> dict[str, Any]:
+    qc = read_json_safe(REPO_ROOT / "data/automation/qc_m2/qc_summary_8reservoirs.json")
+    rows = qc.get("reservoirs") if isinstance(qc, dict) else None
+    result = {
+        "qc_8_reservoirs": [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else [],
+        "live_8_reservoirs": [],
+        "live_3_parks_risk": [],
+        "park_water_usage": {},
+    }
+
+    def latest(sql: str) -> list[dict[str, Any]]:
+        try:
+            proc = run_dashboard_query(f"SELECT json_agg(t) FROM ({sql}) t")
+            records = json.loads(proc.stdout) if proc.returncode == 0 else []
+            return [r for r in records if isinstance(r, dict)] if isinstance(records, list) else []
+        except Exception:
+            return []
+
+    result["live_8_reservoirs"] = latest("""
+        SELECT DISTINCT ON (reservoir_id) reservoir_id, reservoir_name, obs_date,
+               storage_rate_pct, effective_storage
+        FROM automation.wra_reservoir_official_backfill
+        WHERE reservoir_id IN ('23','22','49','106','30','39','56','12')
+        ORDER BY reservoir_id, obs_date DESC NULLS LAST
+    """)
+    result["live_3_parks_risk"] = latest("""
+        SELECT DISTINCT ON (park_id) park_id, score_date, horizon, prob_scarcity_pct,
+               likelihood_level, impact_level, risk_score, alert_light
+        FROM risk.matrix_5x5_daily
+        WHERE horizon = 14 AND park_id IN ('hsinchu','central','southern')
+        ORDER BY park_id, score_date DESC NULLS LAST
+    """)
+    try:
+        # 地圖模組需要 Shapely，缺少時仍可獨立查詢水庫與風險。
+        if __package__:
+            from .build_map_prototype import query_park_water_usage
+        else:
+            from build_map_prototype import query_park_water_usage
+        usage = query_park_water_usage()
+        if usage and usage.get("by_park"):
+            result["park_water_usage"] = {
+                **usage, "grand_total": usage.get("grand_total", usage.get("total_cmd"))
+            }
+    except Exception:
+        pass
+    return result
+
+
 def build_payload() -> dict[str, Any]:
     now_str = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S +08:00")
     db = query_db_summary()
@@ -666,7 +718,8 @@ def build_payload() -> dict[str, Any]:
     payload = {
         "generated_at": now_str,
         "target_deadline": "2027-01-30",
-        "thesis_title": "水資源缺水風險評估 — 以新竹寶山第二水庫為例",
+        **load_regional_data(),
+        "thesis_title": "臺灣三大科學園區缺水風險評估｜研究數據與實驗總覽",
         "department": "國立政治大學行政管理系碩士論文",
         "environment": {
             "docker_db": "healthy" if db.get("connected") else "disconnected",
@@ -702,7 +755,8 @@ def build_payload() -> dict[str, Any]:
             {"id": "M1", "title": "新 schema＋5 核心站 2026/09–11＋WRA 預警＋NOAA ONI 922＋CQD 週基準＋Astra 審計與 P0 修復", "dates": "2026/12/24 – 12/25", "owner": "全體三模型", "status": "done"},
             {"id": "M2", "title": "6 道品質閘門全數通過＋新聞與 5×5 矩陣建置＋MiniMax＋Astra 盲測 Kappa＝0.9134", "dates": "2026/12/25 – 12/27", "owner": "MiniMax + Astra", "status": "done"},
             {"id": "M3", "title": "WRA 官方正本回補 12,264 列＋CODiS 39 站補抓 144,103 列＋v3 三園區訓練＋Docker／HTTPS 網頁服務", "dates": "2026/12/25 – 12/27", "owner": "MiniMax + Astra", "status": "done"},
-            {"id": "M4", "title": "政大格式論文初版整合與口委審查", "dates": "2026/12/27 – 2027/01/30", "owner": "全體三模型", "status": "in_progress"},
+            {"id": "M4", "title": "8 庫每日同步＋國科會 G-1 用水量爬蟲＋OpenAlex 15 篇定錨文獻與 Ch 2.1 初稿＋tw-water-risk.site HTTPS＋3D 離線水資源指揮中心", "dates": "2026/12/28 – 12/31", "owner": "全體三模型", "status": "done"},
+            {"id": "初稿", "title": "政大格式論文初版整合與口委審查", "dates": "2026/12/27 – 2027/01/30", "owner": "全體三模型", "status": "in_progress"},
         ],
     }
     return clean_value(payload)
@@ -713,11 +767,19 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>寶二水庫碩士論文｜資料與實驗視覺化儀表板</title>
+<title>臺灣三大科學園區缺水風險評估｜研究數據與實驗總覽</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22%238C1D40%22%2F%3E%3Cpath%20d%3D%22M32%2010c0%200-18%2021-18%2033a18%2018%200%200%200%2036%200C50%2031%2032%2010%2032%2010z%22%20fill%3D%22%2338bdf8%22%2F%3E%3Cpath%20d%3D%22M16%2044c5-4%2011-4%2016%200s11%204%2016%200a18%2018%200%200%201-32%200z%22%20fill%3D%22%230284c7%22%2F%3E%3Ccircle%20cx%3D%2225%22%20cy%3D%2234%22%20r%3D%223%22%20fill%3D%22%23e0f2fe%22%20opacity%3D%220.85%22%2F%3E%3C%2Fsvg%3E" />
 <!-- Chart.js 由本地 vendor 檔案離線內嵌（build 時注入）；絕不引用任何外部 CDN -->
 __CHARTJS_BLOCK__
 <style>
+  .park-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:14px}
+  .park-grid .card {border-top:3px solid #087e87;line-height:1.9}
+  .park-grid strong {font-size:20px}
+  .park-grid small {display:block;color:var(--muted)}
+  #storage-body td, #qc-body td {white-space: nowrap;font-variant-numeric:tabular-nums}
+  #storage-body meter {width:clamp(64px,14vw,200px);vertical-align:middle;margin-right:12px}
+  details summary {cursor:pointer;font-weight:bold;padding:16px 0}
+
   :root {
     --bg: #f6f7f9;
     --surface: #ffffff;
@@ -1198,9 +1260,12 @@ __CHARTJS_BLOCK__
 <header>
   <div class="header-inner">
     <div>
-      <a class="header-link" href="/" title="回到即時風險監控地圖（首頁）">← 返回即時風險監控地圖</a>
-      <div class="title-kicker">國立政治大學行政管理系碩士論文 ｜ 研究數據與模型實驗總覽</div>
-      <h1 id="thesis-title">寶山第二水庫缺水風險評估視覺化儀表板</h1>
+      <a class="header-link" href="/">← 返回 3D 水資源指揮中心</a>
+      <div class="title-kicker">NCCU MAPA ｜ Steve Yang ｜ 碩士論文研究數據與模型實驗總覽</div>
+      <h1 id="thesis-title">臺灣三大科學園區缺水風險評估｜研究數據與實驗總覽</h1>
+      <div>以新竹寶山第二水庫為核心深耕實證，跨區擴展至竹科・中科・南科 8 座關鍵水庫與 39 座氣象站</div>
+
+
     </div>
     <div class="meta-right">
       <div>目標初版日期：<strong id="deadline">2027-01-30</strong>（<span id="countdown">—</span>）</div>
@@ -1210,10 +1275,10 @@ __CHARTJS_BLOCK__
 </header>
 
 <nav class="tabs" role="tablist">
-  <button class="tab-btn active" data-tab="overview">1. 總覽與衝刺排程</button>
-  <button class="tab-btn" data-tab="models">2. 寶二蓄水率與模型預測</button>
-  <button class="tab-btn" data-tab="quality">3. 資料品質與乾旱考場</button>
-  <button class="tab-btn" data-tab="automation">4. 自動化管線與風險試算</button>
+  <button class="tab-btn active" data-tab="overview">1. 全臺三園區總覽與里程碑</button>
+  <button class="tab-btn" data-tab="models">2. 跨區模型表現與寶二深度實驗</button>
+  <button class="tab-btn" data-tab="quality">3. 資料品質閘門與乾旱壓力測試</button>
+  <button class="tab-btn" data-tab="automation">4. 自動化管線與 5×5 風險矩陣試算</button>
 </nav>
 
 <main>
@@ -1225,11 +1290,11 @@ __CHARTJS_BLOCK__
   <section id="tab-overview" class="panel active">
     <div class="intro-banner">
       <h3>三步驟看懂本研究</h3>
-      <p>本研究要回答一個問題：<strong>寶山第二水庫未來會不會缺水？如果會，多嚴重？</strong>以下三個步驟就是整篇論文的骨架。</p>
+      <p>竹科、中科、南科未來兩週的供水風險有多高？哪些園區需要優先關注？</p>
       <div class="intro-steps">
         <div class="intro-step">
           <strong>1️⃣ 預測缺水機率 P(E)</strong>
-          利用水庫蓄水率與氣象資料，預測未來 7／14 天跌破 30% 警戒線的機率（L1–L5 分級）。
+          利用8 座關鍵水庫蓄水率與 39 座 CODiS 測站氣象資料，預測未來 7／14 天跌破 30% 警戒線的機率（L1–L5 分級）。
         </div>
         <div class="intro-step">
           <strong>2️⃣ 判讀水情衝擊 I1–I5</strong>
@@ -1237,16 +1302,28 @@ __CHARTJS_BLOCK__
         </div>
         <div class="intro-step">
           <strong>3️⃣ 5×5 風險矩陣與跨區驗證</strong>
-          機率 × 衝擊＝1–25 分五級燈號，涵蓋竹科、中科、南科三大園區。
+          本研究建構之 5×5 缺水風險矩陣（L × I = 1–25 分，五級分色對齊經濟部水利署水情燈號），用於比較三園區風險。
         </div>
       </div>
     </div>
 
-    <h2>核心數據快照（<strong>20260920 鎖定快照</strong>＋唯讀 DB 即時值）</h2>
-    <p style="font-size:12.5px; color:var(--muted); margin:0 0 10px;">
-      標示 <strong>20260920 鎖定快照</strong> 的卡片數字取自 <code>data/recovery/20260920/</code> Gold 快照，為鎖定值，不隨 M3 回補而變動；其餘卡片為唯讀 DB 即時值。
-    </p>
+    <h2>全臺三大科學園區即時水情與官方用水總覽</h2>
+    <p>各園區顯示建置時最新的 14 天研究風險評分。用水量採國科會 G-1 月報日均值，含各分園區。</p>
+    <div class="park-grid" id="park-cards"></div>
+    <p class="callout" id="water-total"></p>
+    <h3>8 座關鍵水庫最新蓄水狀況</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>水庫名稱</th><th>觀測日期</th><th>蓄水率</th><th class="num">有效蓄水量（萬立方公尺）</th></tr></thead>
+      <tbody id="storage-body"></tbody>
+    </table></div>
+    <h3>跨區資料與研究進度</h3>
+    <p>以下為研究階段成果，資料庫離線時沿用 2026 年 12 月稽核紀錄。</p>
     <div class="kpi-grid" id="kpi-grid"></div>
+
+    <h2>核心實證凍結基準：寶山第二水庫（20260920 快照）</h2>
+    <p>寶二核心實證凍結基準（20260920）取自 Gold 快照，後續官方回補與每日同步均不改寫此基準。</p>
+    <div class="kpi-grid" id="gold-grid"></div>
+
 
     <h3>寶山第二水庫研究時間軸（2014–2026，官方正本已補齊）</h3>
     <div class="timeline-bar" aria-label="寶二水庫資料覆蓋時間軸">
@@ -1289,10 +1366,27 @@ __CHARTJS_BLOCK__
 
   <!-- TAB 2 -->
   <section id="tab-models" class="panel">
-    <h2>寶山第二水庫歷年蓄水率與模型預測表現</h2>
+    <h2>跨區模型表現與寶二深度實驗</h2>
     <div class="callout">
-      <strong>怎麼看這些數字？</strong> <code>pp</code> 代表蓄水率<b>百分點</b>；RMSE（均方根誤差，單位：百分點 pp）會放大較大誤差的權重，例如 3.70 pp 表示預測蓄水率與實際值的均方根偏差為 3.70 個百分點（越小越準；若想看平均絕對誤差請參考 MAE）。本頁不使用易誤導的「100% - MAPE」作為準確率。
+      <strong>怎麼看這些數字？</strong> <code>pp</code> 代表蓄水率<b>百分點</b>；RMSE（均方根誤差，單位：百分點 pp）會放大較大誤差的權重，例如 3.70 pp 表示預測蓄水率與實際值的均方根偏差為 3.70 個百分點（越小越準；若想看平均絕對誤差請參考 MAE）。
     </div>
+    <h3>M3 v3 北／中／南三園區跨區模型成績單（2026/12/27 產出）</h3>
+    <p id="v3-cross-note" style="font-size:12.5px; color:var(--muted); margin:0 0 8px;"></p>
+    <div class="table-wrap"><table>
+      <thead>
+        <tr>
+          <th>區域</th><th>園區水庫</th><th class="num">Horizon</th><th>模型</th>
+          <th class="num">MAE (pp)</th><th class="num">RMSE (pp)</th><th class="num">MAPE (%)</th>
+          <th class="num">n (test)</th><th>氣象規則</th>
+        </tr>
+      </thead>
+      <tbody id="v3-cross-tbody"></tbody>
+    </table></div>
+    <p style="font-size:12px; color:var(--muted); margin:8px 0 0;">
+      註：MAE／RMSE 單位一律為蓄水率<b>百分點（pp）</b>，非百分比；本表不提供任何「準確率 Acc」欄位。
+    </p>
+    <h3>核心實證深耕：寶山第二水庫歷年蓄水率與 v2 基準實驗</h3>
+    <p>寶二核心實證凍結基準（20260920）</p>
     <div class="card" style="margin-bottom:18px;">
       <div class="controls">
         <strong>歷年寶二蓄水率（%）</strong>
@@ -1320,21 +1414,6 @@ __CHARTJS_BLOCK__
       </div>
     </div>
 
-    <h3>M3 v3 北／中／南三園區跨區模型成績單（2026/12/27 產出）</h3>
-    <p id="v3-cross-note" style="font-size:12.5px; color:var(--muted); margin:0 0 8px;"></p>
-    <div class="table-wrap"><table>
-      <thead>
-        <tr>
-          <th>區域</th><th>園區水庫</th><th class="num">Horizon</th><th>模型</th>
-          <th class="num">MAE (pp)</th><th class="num">RMSE (pp)</th><th class="num">MAPE (%)</th>
-          <th class="num">n (test)</th><th>氣象規則</th>
-        </tr>
-      </thead>
-      <tbody id="v3-cross-tbody"></tbody>
-    </table></div>
-    <p style="font-size:12px; color:var(--muted); margin:8px 0 0;">
-      註：MAE／RMSE 單位一律為蓄水率<b>百分點（pp）</b>，非百分比；本表不提供任何「準確率 Acc」欄位，嚴禁以 <code>100% − MAPE</code> 推導準確率。
-    </p>
 
     <h3>寶二凍結基準模型（v2）完整指標（Baseline 參考對照）</h3>
     <div class="table-wrap"><table>
@@ -1353,6 +1432,12 @@ __CHARTJS_BLOCK__
   <!-- TAB 3 -->
   <section id="tab-quality" class="panel">
     <h2>資料品質、星號排除與乾旱壓力測試設計</h2>
+    <h3>8 座關鍵水庫 6 道品質閘門攔截摘要</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>水庫名稱</th><th>園區</th><th>G1 物理邊界</th><th>G2 日期錯位</th><th>G3 單日跳變</th><th>G4 CQD 差異</th><th>隔離筆數</th><th>G6 回放位元一致</th></tr></thead>
+      <tbody id="qc-body"></tbody>
+    </table></div>
+    <h3>寶二核心實證凍結基準（20260920）與後續稽核</h3>
     <div class="grid-2">
       <div class="card">
         <h3>5,323 筆氣象窗口排除主因 Top 10（primary）</h3>
@@ -1427,18 +1512,22 @@ __CHARTJS_BLOCK__
       </div>
     </div>
     <div class="flow-grid">
-      <div class="flow-box"><strong>1. 水利署水庫日資料</strong>每日排程抓取寶二蓄水率，並支援區間回補（目標補 2014–15 與 2026/04~12）。</div>
-      <div class="flow-box"><strong>2. CWA 氣象站資料</strong>7 站逐日＋分層抽樣逐時驗證，保留原始品質標記不亂填 0。</div>
-      <div class="flow-box"><strong>3. 水情與氣象文本</strong>水利署枯旱通報＋氣象署展望，嚴守發布時戳防洩漏，MiniMax 批次 JSON 評分。</div>
-      <div class="flow-box"><strong>4. NOAA ONI 指數</strong>追蹤季滑動聖嬰／反聖嬰狀態，避免用日曆年粗估誤判春旱與颱風季。</div>
-      <div class="flow-box"><strong>5. 自動入庫與算分</strong>寫入 <code>automation</code> / <code>risk</code> schema，計算 5×5 風險矩陣（1～25 分，對齊水利署五級燈號）並自動重繪本儀表板。</div>
+      <div class="flow-box"><strong>1. 8 庫每日同步</strong>水利署官方蓄水率與有效蓄水量</div>
+      <div class="flow-box"><strong>2. 39 座 CODiS 氣象站</strong>彙整逐日氣象觀測與品質標記</div>
+      <div class="flow-box"><strong>3. 國科會 G-1 官方用水量</strong>按月彙整園區用水與再生水占比</div>
+      <div class="flow-box"><strong>4. 新聞評分</strong>MiniMax M4 / GPT-6.3 Astra 盲測 κ=0.9134</div>
+      <div class="flow-box"><strong>5. 每晚 22:30</strong>Docker 常駐排程＋3D 指揮中心自動刷新</div>
+
+
     </div>
 
+    <details>
+      <summary>📂 歷史對照：早期 0–10 分連續分數原型紀錄（點擊展開）</summary>
     <div class="card" style="margin-bottom:18px;">
       <h3 style="margin-top:0;">自動化資料表（automation / risk）即時狀態</h3>
       <p style="font-size:12.5px; color:var(--muted); margin:0 0 10px;">
-        <strong>下表為早期連續分數原型紀錄（<code>risk.daily_scores</code>，0–10 分舊制，僅供歷史對照；正式評分已改採上方 5×5＝1–25 分矩陣）。</strong>
-        該表僅於最新快照與重大事件日試算，因此最新一列 <code>2026-12-23</code> 之後會直接跳至 <code>2026-04-14</code>，並非資料缺漏。
+        <code>risk.daily_scores</code> 僅記錄早期試算與重大事件日，與現行研究評分分開呈現。
+
       </p>
       <div id="auto-db-summary" style="font-size:13px; margin-bottom:10px;"></div>
       <div class="table-wrap"><table>
@@ -1446,10 +1535,10 @@ __CHARTJS_BLOCK__
         <tbody id="risk-recent-tbody"></tbody>
       </table></div>
     </div>
-
-    <h3>互動試算：5×5 風險矩陣試算器（L × I = 1～25 分，對齊水利署五級燈號）</h3>
+    </details>
+    <h3>本研究建構之 5×5 缺水風險矩陣（L × I = 1–25 分，五級分色對齊經濟部水利署水情燈號）</h3>
     <p style="font-size:13px; color:var(--muted); margin-top:0;">
-      左側選擇「未來 14 天低蓄水機率」與「水情通報衝擊等級」，右側即時算出 1～25 分綜合風險與建議動作。此為本論文的正式規格（已取代早期 0～10 分連續分數原型）。
+      調整未來 14 天低蓄水機率與衝擊等級即可試算。結果僅供研究情境比較，水利署官方燈號另依公告為準。
     </p>
     <div class="sandbox">
       <div class="card">
@@ -1487,7 +1576,7 @@ __CHARTJS_BLOCK__
     </div>
 
     <div class="card" style="margin-top:18px;">
-      <h3 style="margin-top:0;">5×5 風險矩陣（L 機率 × I 衝擊）</h3>
+      <h3 style="margin-top:0;">互動試算｜機率 L × 衝擊 I</h3>
       <div class="matrix-wrap" id="matrix-wrap"></div>
       <p style="font-size:12.5px; color:var(--muted); margin:10px 0 0;">
         橫軸為衝擊等級 I1–I5、縱軸為低蓄水機率等級 L1–L5；每格的分數＝L × I，深色＝嚴重。分數 1–4 藍燈、5–9 綠燈、10–14 黃燈、15–19 橘燈、20–25 紅燈。
@@ -1503,6 +1592,49 @@ __CHARTJS_BLOCK__
 <script id="dashboard-data" type="application/json">__PAYLOAD_JSON__</script>
 <script>
 const DATA = JSON.parse(document.getElementById('dashboard-data').textContent);
+const esc = value => String(value ?? '—').replace(/[&<>"']/g, c =>
+  ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'})[c]);
+
+function renderRegionalData() {
+  const parks = {hsinchu:'竹科', central:'中科', southern:'南科'};
+  const usage = DATA.park_water_usage || {};
+  const number = (v, unit = '') => v == null || v === '' || !Number.isFinite(Number(v))
+    ? '—' : Number(v).toLocaleString('en-US', {maximumFractionDigits:2}) + unit;
+  const source = /^https?:\/\/[^\s/]+/i.test(usage.source_url || '')
+    ? `<a href="${esc(usage.source_url)}" target="_blank" rel="noopener noreferrer">國科會 G-1</a>`
+    : '國科會 G-1';
+  document.getElementById('park-cards').innerHTML = Object.entries(parks).map(([id,name]) => {
+    const risk = (DATA.live_3_parks_risk || []).find(r => r.park_id === id);
+    const water = usage.by_park?.[id] || {};
+    const score = Number(risk?.risk_score);
+    const band = score >= 1 && score <= 25 ? alertBand(score) : null;
+    const light = band ? String(risk.alert_light || band.label).split('｜')[0] : '';
+    return `<div class="card"><strong>${name}</strong>　${band
+      ? `<span class="badge ${band.badge}">${esc(light)} ${score}/25</span>` : '暫無評分'}
+      <small>14 天風險評分日　${esc(risk?.score_date)}</small>
+      <strong>${number(water.latest_total_cmd, ' CMD')}</strong><br>
+      再生水占比　${number(water.latest_reclaimed_pct, '%')}
+      <small>${source}　${esc(usage.latest_roc_label)}</small></div>`;
+  }).join('');
+  document.getElementById('water-total').textContent = usage.grand_total == null
+    ? '本次建置未取得國科會 G-1 用水資料。'
+    : `三園區合計 ${number(usage.grand_total,' CMD')}　其中再生水 ${number(usage.total_reclaimed_cmd,' CMD')}（${number(usage.total_reclaimed_pct,'%')}）`;
+  document.getElementById('storage-body').innerHTML = (DATA.live_8_reservoirs || []).map(r => {
+    const pct = Number(r.storage_rate_pct);
+    const bar = r.storage_rate_pct != null && Number.isFinite(pct)
+      ? `<meter min="0" max="100" low="30" high="60" optimum="100" value="${pct}"></meter>` : '';
+    return `<tr><td>${esc(r.reservoir_name)}</td><td>${esc(r.obs_date)}</td>
+      <td>${bar}${number(r.storage_rate_pct,'%')}</td><td class="num">${number(r.effective_storage)}</td></tr>`;
+  }).join('') || '<tr><td colspan="4">本次建置未取得水庫觀測資料。</td></tr>';
+  document.getElementById('qc-body').innerHTML = (DATA.qc_8_reservoirs || []).map(r => {
+    const exact = r.gate6_time_replay?.all_bit_exact;
+    const cells = [r.reservoir_name, parks[r.park_id] || r.park_id, r.gate1_physical_failures,
+      r.gate2_obs_date_mismatch, r.gate3_single_day_jumps, r.gate4_cqd_discrepancies,
+      r.quarantine_records, exact === true ? '一致' : exact === false ? '不一致' : '—'];
+    return '<tr>' + cells.map(v => `<td>${esc(v)}</td>`).join('') + '</tr>';
+  }).join('') || '<tr><td colspan="8">尚無品質稽核摘要。</td></tr>';
+}
+
 const hasChart = typeof window.Chart !== 'undefined';
 if (!hasChart) {
   document.getElementById('offline-banner').style.display = 'block';
@@ -1526,7 +1658,6 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
 });
 
 // Tab 1 KPIs（2026-12 已驗證成果：優先取自唯讀 loader，缺值時退回已稽核常數）
-const db = DATA.db || {};
 const sc = DATA.sample_counts || {};
 const wbKpi = DATA.wra_backfill_audit || {};
 const cdKpi = DATA.codis_39 || {};
@@ -1564,24 +1695,30 @@ const kpis = [
     value: `κ = ${Number(kappaVal).toFixed(4)}`,
     sub: 'MiniMax M4 vs GPT-6.3 Astra 30 筆'
   },
-  {
-    label: '2021 百年大旱警戒',
-    value: `${db.bao2_lt30_days ?? 190} 天`,
-    sub: '低蓄水 <30% 日數（20260920 快照）'
-  },
+
+
   {
     label: '論文研究進度',
-    value: milestoneDone.length ? `${milestoneDone.join('–')} 完成` : 'M1–M3 完成',
-    sub: `${milestoneWip.length ? milestoneWip.join('、') + ' 初版撰寫中' : '初版撰寫中'}｜目標 2027-01-30`
+    value: milestoneDone.length ? `${milestoneDone.join('–')} 完成` : 'M1–M4 完成',
+    sub: `${milestoneWip.length ? milestoneWip.join('、') + ' 撰寫中' : '初版撰寫中'}｜目標 2027-01-30`
   }
 ];
-document.getElementById('kpi-grid').innerHTML = kpis.map(k =>
-  `<div class="kpi"><div class="label">${k.label}</div><div class="value">${k.value}</div><div class="sub">${k.sub}</div></div>`
+const frozen = DATA.bao2_series || [];
+const gold = [
+  {label:'寶二日資料', value:nzKpi(frozen.length || null), sub:'2016-01-01 ～ 2026-04-14'},
+  {label:'全期低蓄水日數', value:frozen.length ? frozen.filter(r => r.storage != null && r.storage < 30).length + ' 天' : '—', sub:'蓄水率 <30%'},
+  {label:'研究測站', value:nzKpi(DATA.stations.length || null), sub:'寶二氣象資料'},
+  {label:'v2 保留樣本', value:nzKpi(sc.kept_total), sub:'候選樣本 ' + nzKpi(sc.candidates_total) + ' 筆'}
+];
+const renderKpis = items => items.map(k =>
+  `<div class="kpi"><div class="label">${esc(k.label)}</div><div class="value">${esc(k.value)}</div><div class="sub">${esc(k.sub)}</div></div>`
 ).join('');
+document.getElementById('kpi-grid').innerHTML = renderKpis(kpis);
+document.getElementById('gold-grid').innerHTML = renderKpis(gold);
 
 // Tab 1 Environment table
 document.getElementById('env-tbody').innerHTML = DATA.environment.models.map(m =>
-  `<tr><td><strong>${m.name}</strong></td><td>${m.role}</td><td><code>${m.cli}</code></td><td><span class="badge badge-ok">可用</span></td></tr>`
+  `<tr><td><strong>${esc(m.name)}</strong></td><td>${esc(m.role)}</td><td><code>${esc(m.cli)}</code></td><td><span class="badge badge-ok">可用</span></td></tr>`
 ).join('') +
 `<tr><td><strong>AgentsCowork</strong></td><td>多代理協作架構</td><td><code>GEMINI.md + .agents/</code></td><td><span class="badge ${DATA.environment.agents_cowork ? 'badge-ok' : 'badge-warn'}">${DATA.environment.agents_cowork ? '已部署' : '待部署'}</span></td></tr>` +
 `<tr><td><strong>政大格式規範</strong></td><td>裝訂／字體／APA</td><td><code>05. 論文/格式規範/</code></td><td><span class="badge ${DATA.environment.format_docs_ready ? 'badge-ok' : 'badge-warn'}">${DATA.environment.format_docs_ready ? '已下載' : '缺少'}</span></td></tr>`;
@@ -1589,24 +1726,24 @@ document.getElementById('env-tbody').innerHTML = DATA.environment.models.map(m =
 document.getElementById('milestone-tbody').innerHTML = DATA.milestones.map(m => {
   const cls = m.status === 'done' ? 'badge-ok' : (m.status === 'in_progress' ? 'badge-warn' : 'badge-accent');
   const mark = m.status === 'done' ? ' ✓' : (m.status === 'in_progress' ? '（進行中）' : '');
-  return `<tr><td><span class="badge ${cls}">${m.id}${mark}</span></td><td>${m.title}</td><td>${m.owner}</td><td style="white-space:nowrap;">${m.dates}</td></tr>`;
+  return `<tr><td><span class="badge ${esc(cls)}">${esc(m.id)}${esc(mark)}</span></td><td>${esc(m.title)}</td><td>${esc(m.owner)}</td><td style="white-space:nowrap;">${esc(m.dates)}</td></tr>`;
 }).join('');
 
 // M1 Astra audit alerts & automation DB status
-document.getElementById('audit-alerts-list').innerHTML = (DATA.audit_alerts || []).map(a => `<li style="margin-bottom:4px;">${a}</li>`).join('');
+document.getElementById('audit-alerts-list').innerHTML = (DATA.audit_alerts || []).map(a => `<li style="margin-bottom:4px;">${esc(a)}</li>`).join('');
 const autoDb = (DATA.db && DATA.db.automation) || {};
 const latestOni = autoDb.noaa_oni_latest || {};
 const cqdCv = DATA.cqd_cross_validation || {};
 document.getElementById('auto-db-summary').innerHTML =
-  `寶二最新日報：<strong>${autoDb.bao2_daily_latest_date ?? '—'}（${autoDb.bao2_daily_latest_storage ?? '—'}%）</strong> ｜ ` +
-  `CQD 週基準：<strong>${autoDb.weekly_ref_cnt ?? '—'} 筆</strong>（有效 ${autoDb.weekly_ref_valid_cnt ?? '—'}，MAE ${cqdCv.mae_pp ?? '—'} pp） ｜ ` +
-  `CWA 新補氣象：<strong>${autoDb.weather_daily_cnt ?? '—'} 筆</strong>（${autoDb.weather_daily_min ?? ''}～${autoDb.weather_daily_max ?? ''}） ｜ ` +
-  `NOAA ONI：<strong>${autoDb.noaa_oni_cnt ?? '—'} 筆／${autoDb.noaa_oni_seasons ?? '—'} 季</strong>（最新 ${latestOni.season ?? ''} ${latestOni.year ?? ''}: ${latestOni.oni_value ?? '—'} ${latestOni.enso_phase ?? ''}） ｜ ` +
-  `水利署預警：<strong>${autoDb.wra_warnings_cnt ?? '—'} 筆</strong>（新竹／寶二 ${autoDb.wra_warnings_hsinchu ?? '—'}）`;
+  `寶二最新日報：<strong>${esc(autoDb.bao2_daily_latest_date ?? '—')}（${esc(autoDb.bao2_daily_latest_storage ?? '—')}%）</strong> ｜ ` +
+  `CQD 週基準：<strong>${esc(autoDb.weekly_ref_cnt ?? '—')} 筆</strong>（有效 ${esc(autoDb.weekly_ref_valid_cnt ?? '—')}，MAE ${esc(cqdCv.mae_pp ?? '—')} pp） ｜ ` +
+  `CWA 新補氣象：<strong>${esc(autoDb.weather_daily_cnt ?? '—')} 筆</strong>（${esc(autoDb.weather_daily_min ?? '')}～${esc(autoDb.weather_daily_max ?? '')}） ｜ ` +
+  `NOAA ONI：<strong>${esc(autoDb.noaa_oni_cnt ?? '—')} 筆／${esc(autoDb.noaa_oni_seasons ?? '—')} 季</strong>（最新 ${esc(latestOni.season ?? '')} ${esc(latestOni.year ?? '')}: ${esc(latestOni.oni_value ?? '—')} ${esc(latestOni.enso_phase ?? '')}） ｜ ` +
+  `水利署預警：<strong>${esc(autoDb.wra_warnings_cnt ?? '—')} 筆</strong>（新竹／寶二 ${esc(autoDb.wra_warnings_hsinchu ?? '—')}）`;
 document.getElementById('risk-recent-tbody').innerHTML = (autoDb.risk_scores_recent || []).map(r =>
-  `<tr><td>${r.score_date}</td><td>${Number(r.storage_rate).toFixed(2)}%</td><td>${Number(r.storage_risk).toFixed(2)}</td>` +
-  `<td>${r.enso_phase}</td><td>×${Number(r.enso_multiplier).toFixed(2)}</td><td><strong>${Number(r.composite_risk).toFixed(2)}</strong></td>` +
-  `<td><span class="badge ${String(r.alert_level).includes('紅') ? 'badge-danger' : (String(r.alert_level).includes('藍') ? 'badge-ok' : 'badge-warn')}">${r.alert_level}</span></td></tr>`
+  `<tr><td>${esc(r.score_date)}</td><td>${esc(Number(r.storage_rate).toFixed(2))}%</td><td>${esc(Number(r.storage_risk).toFixed(2))}</td>` +
+  `<td>${esc(r.enso_phase)}</td><td>×${esc(Number(r.enso_multiplier).toFixed(2))}</td><td><strong>${esc(Number(r.composite_risk).toFixed(2))}</strong></td>` +
+  `<td><span class="badge ${esc(String(r.alert_level).includes('紅') ? 'badge-danger' : (String(r.alert_level).includes('藍') ? 'badge-ok' : 'badge-warn'))}">${esc(r.alert_level)}</span></td></tr>`
 ).join('');
 
 // Tab 2: Year filter options
@@ -1723,10 +1860,10 @@ if (hasChart) {
 const sortedMetrics = [...DATA.metrics_v2].sort((a, b) => a.horizon - b.horizon || ['train','val','test'].indexOf(a.split) - ['train','val','test'].indexOf(b.split));
 const fmt = (v, d = 3) => v === null || v === undefined ? '—' : Number(v).toFixed(d);
 document.getElementById('metrics-tbody').innerHTML = sortedMetrics.map(m =>
-  `<tr><td>h${m.horizon}</td><td><strong>${m.model}</strong></td><td>${m.split}</td>` +
-  `<td class="num">${m.n ?? '—'}</td><td class="num">${fmt(m.mae_pp, 2)}</td>` +
-  `<td class="num">${fmt(m.rmse_pp, 2)}</td><td class="num">${fmt(m.r2, 4)}</td>` +
-  `<td class="num">${fmt(m.mape_percent, 2)}</td><td class="num">${m.n_low_storage ?? '—'}</td></tr>`
+  `<tr><td>h${esc(m.horizon)}</td><td><strong>${esc(m.model)}</strong></td><td>${esc(m.split)}</td>` +
+  `<td class="num">${esc(m.n ?? '—')}</td><td class="num">${esc(fmt(m.mae_pp, 2))}</td>` +
+  `<td class="num">${esc(fmt(m.rmse_pp, 2))}</td><td class="num">${esc(fmt(m.r2, 4))}</td>` +
+  `<td class="num">${esc(fmt(m.mape_percent, 2))}</td><td class="num">${esc(m.n_low_storage ?? '—')}</td></tr>`
 ).join('');
 
 // ── M3 v3 北／中／南三園區跨區模型成績單（單位：蓄水率百分點 pp）─────────
@@ -1737,11 +1874,11 @@ if (v3Body) {
   const modelNames = { persistence: 'Persistence', ridge: 'Ridge', random_forest: 'Random Forest', lstm: 'LSTM' };
   if (v3x.present && v3rows.length) {
     v3Body.innerHTML = v3rows.map(r =>
-      `<tr><td><strong>${r.region}</strong></td><td>${r.reservoir}</td>` +
-      `<td class="num">h${r.horizon}</td><td>${modelNames[r.model] || r.model}</td>` +
-      `<td class="num">${fmt(r.mae_pp, 2)}</td><td class="num">${fmt(r.rmse_pp, 2)}</td>` +
-      `<td class="num">${fmt(r.mape_pct, 2)}</td><td class="num">${r.n ?? '—'}</td>` +
-      `<td>${r.weather_rule || '—'}</td></tr>`
+      `<tr><td><strong>${esc(r.region)}</strong></td><td>${esc(r.reservoir)}</td>` +
+      `<td class="num">h${esc(r.horizon)}</td><td>${esc(modelNames[r.model] || r.model)}</td>` +
+      `<td class="num">${esc(fmt(r.mae_pp, 2))}</td><td class="num">${esc(fmt(r.rmse_pp, 2))}</td>` +
+      `<td class="num">${esc(fmt(r.mape_pct, 2))}</td><td class="num">${esc(r.n ?? '—')}</td>` +
+      `<td>${esc(r.weather_rule || '—')}</td></tr>`
     ).join('');
     document.getElementById('v3-cross-note').textContent =
       `指標單位：${v3x.metric_units || '蓄水率百分點（pp）'}。MAE／RMSE 皆以 pp 表示，非百分比；本表不提供準確率欄位。`;
@@ -1766,7 +1903,7 @@ if (wbBody) {
       ['2014–2015 寶二覆蓋', `${nz(wb.bao2_days_valid)} / ${nz(wb.bao2_calendar_days)} 天`, '官方正本已補滿 2014-01-01～2015-12-31 之 730 個曆日，左側為具有效蓄水率之天數'],
     ];
     wbBody.innerHTML = wbItems.map(it =>
-      `<tr><td><strong>${it[0]}</strong></td><td class="num">${it[1]}</td><td>${it[2]}</td></tr>`
+      `<tr><td><strong>${esc(it[0])}</strong></td><td class="num">${esc(it[1])}</td><td>${esc(it[2])}</td></tr>`
     ).join('');
     document.getElementById('wra-backfill-summary').innerHTML =
       `官方正本回補 <strong>${nz(wb.rows_upserted)} 列</strong>已入庫；CQD 交叉比對一致率由 <strong>${pc(wb.cqd_before_pct)}</strong> 提升至 <strong>${pc(wb.cqd_after_pct)}</strong>（±2pp，單位 pp）；2014–2015 寶二有效覆蓋 <strong>${nz(wb.bao2_days_valid)}／${nz(wb.bao2_calendar_days)}</strong> 天。`;
@@ -1788,12 +1925,12 @@ if (cdBody) {
       ['資料期間', `${cd.min_date ?? '—'} ～ ${cd.max_date ?? '—'}`, '2016-01-01 起至 2026-11-30 全期日資料'],
     ];
     cdBody.innerHTML = cdItems.map(it =>
-      `<tr><td><strong>${it[0]}</strong></td><td class="num">${it[1]}</td><td>${it[2]}</td></tr>`
+      `<tr><td><strong>${esc(it[0])}</strong></td><td class="num">${esc(it[1])}</td><td>${esc(it[2])}</td></tr>`
     ).join('');
     document.getElementById('codis-summary').innerHTML =
-      `全 <strong>${nz(cd.stations_targeted)} 站</strong> CODiS 補抓完成，<strong>${nz(cd.stations_in_db)} 站</strong>資料入庫 automation.weather_daily，共 <strong>${nz(autoDb.weather_daily_cnt)} 列</strong>（${cd.min_date ?? '—'} ～ ${cd.max_date ?? '—'}）。` +
+      `全 <strong>${esc(nz(cd.stations_targeted))} 站</strong> CODiS 補抓完成，<strong>${esc(nz(cd.stations_in_db))} 站</strong>資料入庫 automation.weather_daily，共 <strong>${esc(nz(autoDb.weather_daily_cnt))} 列</strong>（${esc(cd.min_date ?? '—')} ～ ${esc(cd.max_date ?? '—')}）。` +
       (cd.missing_note
-        ? ` <strong>${cd.missing_note}</strong>（該站為 2026 年新設站，CODiS 尚無歷史日資料可回補，非補抓失敗）。`
+        ? ` <strong>${esc(cd.missing_note)}</strong>（該站為 2026 年新設站，CODiS 尚無歷史日資料可回補，非補抓失敗）。`
         : (cd.stations_in_db != null && cd.stations_targeted != null && cd.stations_in_db < cd.stations_targeted
             ? ' 補抓站數與入庫站數差異原因待補（無法即時查核 automation.weather_daily 站號）。'
             : ''));
@@ -1862,25 +1999,25 @@ document.getElementById('obs-summary-text').textContent =
   `總列數 ${oa.total_rows ?? '—'}，日期不一致 ${oa.mismatch_rows ?? '—'} 筆（主要集中在 2016–2017 年，偏移 -4 天佔 228 筆），目前均保守排除於目標日之外。`;
 
 document.getElementById('stations-tbody').innerHTML = DATA.stations.map(s =>
-  `<tr><td><code>${s.stno}</code></td><td>${s.stname}</td>` +
+  `<tr><td><code>${esc(s.stno)}</code></td><td>${esc(s.stname)}</td>` +
   `<td>${s.is_rain_only ? '<span class="badge badge-warn">雨量站</span>' : '<span class="badge badge-ok">氣象／農業站</span>'}</td>` +
-  `<td>${s.opened}</td><td>${s.first_row}</td><td>${s.last_row}</td><td class="num">${(s.rows ?? 0).toLocaleString()}</td>` +
-  `<td>${s.last_complete_six || '—'}</td></tr>`
+  `<td>${esc(s.opened)}</td><td>${esc(s.first_row)}</td><td>${esc(s.last_row)}</td><td class="num">${esc((s.rows ?? 0).toLocaleString())}</td>` +
+  `<td>${esc(s.last_complete_six || '—')}</td></tr>`
 ).join('');
 
 document.getElementById('holdout-tbody').innerHTML = DATA.holdout_designs.map(h =>
-  `<tr><td><code>${h.design}</code></td><td>${h.split}</td><td class="num">h${h.horizon}</td>` +
-  `<td>${h.target_start} ～ ${h.target_end}</td><td class="num">${h.kept ?? '—'}</td>` +
-  `<td class="num"><strong>${h.lt_30 ?? 0}</strong></td></tr>`
+  `<tr><td><code>${esc(h.design)}</code></td><td>${esc(h.split)}</td><td class="num">h${esc(h.horizon)}</td>` +
+  `<td>${esc(h.target_start)} ～ ${esc(h.target_end)}</td><td class="num">${esc(h.kept ?? '—')}</td>` +
+  `<td class="num"><strong>${esc(h.lt_30 ?? 0)}</strong></td></tr>`
 ).join('');
 
 const wra = DATA.wra_warnings || {};
 if (wra.present) {
   const dist = Object.entries(wra.by_level || {}).map(([k, v]) => `${k}: ${v} 筆`).join('｜');
   document.getElementById('wra-stats').innerHTML =
-    `全台共 <strong>${wra.total}</strong> 筆（${wra.first_date} ～ ${wra.last_date}），新竹／寶二 <strong>${wra.hsinchu_count}</strong> 筆（${dist}）。`;
+    `全台共 <strong>${esc(wra.total)}</strong> 筆（${esc(wra.first_date)} ～ ${esc(wra.last_date)}），新竹／寶二 <strong>${esc(wra.hsinchu_count)}</strong> 筆（${esc(dist)}）。`;
   document.getElementById('wra-tbody').innerHTML = (wra.recent_hsinchu || []).map(r =>
-    `<tr><td style="white-space:nowrap;">${r.date}</td><td><span class="badge ${r.level.includes('限水') ? 'badge-danger' : 'badge-warn'}">${r.level}</span></td><td>${r.title}</td></tr>`
+    `<tr><td style="white-space:nowrap;">${esc(r.date)}</td><td><span class="badge ${esc(r.level.includes('限水') ? 'badge-danger' : 'badge-warn')}">${esc(r.level)}</span></td><td>${esc(r.title)}</td></tr>`
   ).join('');
 }
 
@@ -1902,6 +2039,7 @@ const GUIDES = {
   5: '大旱：啟動限水與緊急應變，並對外發布枯旱資訊與抗旱計畫。'
 };
 function alertBand(score) { return ALERT_BANDS.find(b => score <= b.max) || ALERT_BANDS[ALERT_BANDS.length - 1]; }
+renderRegionalData();
 function peToLevel(pe) {
   if (pe < 15) return 1;
   if (pe < 30) return 2;
@@ -1988,7 +2126,7 @@ const JARGON = [
   ['NOAA ONI', 'NOAA 熱帶太平洋海溫指數：用來判斷聖嬰／反聖嬰（偏濕／偏乾）氣候情境的官方月季指標。'],
   ['Hold-out 乾旱考場', '保留考場（Hold-out）：先完全不让模型看的資料，留到最後一次考試，專門測試模型在真正枯旱時會不會失準。'],
   ['選擇偏誤', '選擇偏誤（Selection Bias）：挑資料或挑指標時不自覺挑了好看的，會讓結果比實際樂觀。'],
-  ['20260920 鎖定快照', '鎖定快照：2026/09/20 當天把正式資料封存不再更動，確保論文數字可重現、可被口委覆核。'],
+  ['寶二核心實證凍結基準（20260920）', '鎖定快照：2026/09/20 當天把正式資料封存不再更動，確保論文數字可重現、可被口委覆核。'],
   ['6 道品質閘門', '品質閘門：資料進模型前必過的六道自動檢查，任何一道不過就整批退回，不讓髒資料混進來。'],
   ["Cohen's κ", 'Cohen\'s κ（卡培係數）：衡量兩個模型（或人與模型）判斷一致程度並扣除巧合一致的校正值，1 代表完全一致。'],
   ["Cohen\u2019s κ", 'Cohen\u2019s κ（卡培係數）：衡量兩個模型（或人與模型）判斷一致程度並扣除巧合一致的校正值，1 代表完全一致。'],
@@ -2124,7 +2262,7 @@ def main() -> int:
     summary_path.write_text(payload_json, encoding="utf-8")
 
     # 避免 HTML 內 </script> 提早閉合
-    embedded = json.dumps(payload, ensure_ascii=False, allow_nan=False).replace("</", "<\\/")
+    embedded = json.dumps(payload, ensure_ascii=False, allow_nan=False).replace("<", "\\u003c")
     html = HTML_TEMPLATE.replace("__CHARTJS_BLOCK__", chart_block)
     html = html.replace("__PAYLOAD_JSON__", embedded)
     html_path = OUT_DIR / "thesis_dashboard.html"
@@ -2134,8 +2272,12 @@ def main() -> int:
     print(f"OK dashboard: {html_path} ({html_path.stat().st_size} bytes)")
     # 容器內 ROOT_COPY.parent 為 /（唯讀），僅於宿主可寫目錄複製根目錄副本
     if ROOT_COPY.parent != Path("/") and os.access(ROOT_COPY.parent, os.W_OK):
-        shutil.copy2(html_path, ROOT_COPY)
-        print(f"OK root copy: {ROOT_COPY} ({ROOT_COPY.stat().st_size} bytes)")
+        try:
+            shutil.copy2(html_path, ROOT_COPY)
+        except PermissionError as exc:
+            print(f"WARN root copy unavailable: {exc}")
+        else:
+            print(f"OK root copy: {ROOT_COPY} ({ROOT_COPY.stat().st_size} bytes)")
     else:
         print(f"SKIP root copy: {ROOT_COPY.parent} 不可寫（容器模式）")
     print(f"DB connected: {payload['environment']['docker_db']}")
