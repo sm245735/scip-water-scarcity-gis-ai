@@ -8,7 +8,7 @@
   3. fetch_news_bulletins.py --live → 抓取公開新聞／氣象展望（automation.news_bulletins）
   4. score_matrix_5x5.py --sync-bulletin-impacts --upsert-matrix → M2 5×5 矩陣（M1–M3 連動）
   5. compute_baseline_risk_scores()   → 寫入 risk.daily_scores
-  6. build_map_prototype.py / build_dashboard.py → 刷新互動式視覺化
+  6. build_map_prototype.py / build_dashboard.py / build_3d_command_center.py → 刷新互動式視覺化
 
 資料庫連線模式（雙軌）：
   - 設定 PGHOST 環境變數 → 使用本機 psql（沿用 PGPASSWORD 環境變數，不落盤、不印出）
@@ -28,6 +28,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 DASHBOARD_SCRIPT = REPO_ROOT / "src" / "dashboard" / "build_dashboard.py"
+COMMAND_CENTER_SCRIPT = DASHBOARD_SCRIPT.with_name("build_3d_command_center.py")
 MAP_SCRIPT = REPO_ROOT / "src" / "dashboard" / "build_map_prototype.py"
 CONTAINER = "thesis-recovery-db-1"
 
@@ -336,6 +337,7 @@ def main() -> int:
     if not args.skip_dashboards and not args.dry_run:
         steps.append(run_step("build_map_prototype", [sys.executable, str(MAP_SCRIPT)]))
         steps.append(run_step("build_dashboard", [sys.executable, str(DASHBOARD_SCRIPT)]))
+        steps.append(run_step("build_3d_command_center", [sys.executable, str(COMMAND_CENTER_SCRIPT)]))
 
     fetch_steps = [s for s in steps if s["step"] in FETCH_STEPS]
     fetch_failed = [s for s in fetch_steps if s["exit"] != 0]

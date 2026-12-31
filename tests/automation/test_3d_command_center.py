@@ -146,6 +146,14 @@ class RoutingTests(unittest.TestCase):
 
 
 class BuilderTests(unittest.TestCase):
+    def test_forecast_grouping(self):
+        rows = [{"park_id": park, "id": i, "content": "降雨機率 0%"}
+                for park in ("central", "hsinchu", "southern") for i in (2, 1)]
+        with patch.object(builder.db_bridge, "query_json", return_value=rows) as query:
+            grouped = builder.forecasts()
+        self.assertIn("cwa_forecast_7d", query.call_args.args[0])
+        self.assertEqual(grouped, {"central": rows[:2], "hsinchu": rows[2:4], "southern": rows[4:]})
+
     def test_drawer_payload(self):
         with TemporaryDirectory() as tmp, patch.object(builder.db_bridge, "query_json", side_effect=OSError), \
                 patch.object(builder, "prototype") as source:
@@ -154,7 +162,9 @@ class BuilderTests(unittest.TestCase):
                 "latest_by_park": {"hsinchu": {"date": date(2026, 12, 31)}},
                 "history_by_park": {"hsinchu": [{"risk_score": 4}]},
             }
-            source.query_recent_bulletins.return_value = {"hsinchu": [], "national_outlook": list(range(7))}
+            source.query_recent_bulletins.return_value = {
+                "hsinchu": [{"title": "珍珠串管線工程完工"}], "national_outlook": list(range(7))
+            }
             source.load_m2_audit_meta.return_value = {"qc_reservoirs": []}
             source.query_park_water_usage.return_value = {"total_cmd": 10}
             source.load_v3_bundle.return_value = {
@@ -167,6 +177,13 @@ class BuilderTests(unittest.TestCase):
         self.assertNotRegex(html, r"""(?i)<(?:script|link)\b[^>]*(?:src|href)\s*=\s*["']?(?:https?:)?//""")
         data = json.loads(html.split('type="application/json">')[1].split("</script>")[0])
         self.assertEqual(data, snapshot)
+        self.assertIn("v4_ensemble", data)
+        self.assertEqual(data["cwa_forecast_7d_by_park"], {})
+        self.assertNotIn("珍珠串", json.dumps(data["bulletins_by_park"], ensure_ascii=False))
+        for label in ("fx-btn", "d7", "d14", "AutoGluon", "國科會科學園區每日用水統計", "科學園區用水來源水庫狀況"):
+            self.assertIn(label, html)
+        for label in ("現役模型版本紀錄", "資料進模前品管過濾紀錄", "其他長期水利建設／園區動態"):
+            self.assertNotIn(label, html)
         self.assertIsNone(data["model_registry_by_park"]["hsinchu"][0]["score"])
         self.assertEqual(data["matrix_5x5_latest"]["hsinchu"]["date"], "2026-12-31")
         self.assertEqual(data["matrix_5x5_history"]["hsinchu"], [{"risk_score": 4}])

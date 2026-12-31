@@ -32,6 +32,11 @@ import sys
 from pathlib import Path
 from typing import Any, Iterable
 
+if __package__:
+    from .fetch_news_bulletins import SHORT_TERM_RE, is_long_term_infra_pr
+else:
+    from fetch_news_bulletins import SHORT_TERM_RE, is_long_term_infra_pr
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_DIR = REPO_ROOT / "config"
 PARKS_CONFIG = CONFIG_DIR / "parks_config.json"
@@ -46,7 +51,7 @@ HUMAN_GOLD_25_CSV = DATA_DIR / "human_gold_25.csv"
 
 CONTAINER = "thesis-recovery-db-1"
 PARK_IDS = ("hsinchu", "central", "southern")
-LATEST_SOURCE_TYPES = ("park_news", "wra_bulletin", "cwa_outlook")
+LATEST_SOURCE_TYPES = ("cwa_forecast_7d", "park_news", "wra_bulletin", "cwa_outlook")
 LIGHTS = ("藍燈", "綠燈", "黃燈", "橘燈", "紅燈")
 SCORER_MODEL = "minimax_m4_mcode"
 PROB_MODEL_VERSION = {
@@ -273,8 +278,11 @@ def is_water_relevant(row: dict[str, Any]) -> bool:
 
 
 def evidence_tier(row: dict[str, Any]) -> int:
-    """代表證據優先級：0 官方 > 1 水情相關 > 2 其他非雜訊 > 3 雜訊（最後手段）。"""
-    if is_official_water_bulletin(row):
+    """近期預報、旱災預警、氣象展望與即時水情優先。"""
+    source = row.get("source_type")
+    if source in ("cwa_forecast_7d", "wra_drought_warning", "wra_bulletin", "cwa_outlook"):
+        return 0
+    if SHORT_TERM_RE.search(bulletin_text(row)):
         return 0
     if is_water_relevant(row):
         return 1
@@ -283,10 +291,11 @@ def evidence_tier(row: dict[str, Any]) -> int:
     return 3
 
 
-def _evidence_sort_key(row: dict[str, Any]) -> tuple[str, str, int]:
+def _evidence_sort_key(row: dict[str, Any]) -> tuple[str, str, bool, int]:
     return (
         str(row.get("published_date") or ""),
         str(row.get("published_at") or ""),
+        row.get("source_type") in ("cwa_forecast_7d", "wra_drought_warning", "wra_bulletin"),
         int(row.get("impact_level") or 0),
     )
 
@@ -294,29 +303,13 @@ def _evidence_sort_key(row: dict[str, Any]) -> tuple[str, str, int]:
 def select_latest_evidence(
     pool: list[dict[str, Any]], fallback: list[dict[str, Any]] | None = None
 ) -> dict[str, Any] | None:
-    """挑出「最新代表公報」：先依水情相關性分級，再於同級取最新者。
-
-    - tier 0：官方水利署通報（永遠合格）
-    - tier 1：含水情／氣候關鍵字
-    - tier 2：非水情但非雜訊（僅在無水情資料時使用）
-    - tier 3：非水情雜訊（最後手段；若有 fallback 且層級更佳則改用 fallback）
-    """
-    if not pool and not fallback:
-        return None
-
-    def _best(candidates: list[dict[str, Any]]) -> tuple[int | None, dict[str, Any] | None]:
-        for tier in (0, 1, 2, 3):
-            sub = [s for s in candidates if evidence_tier(s) == tier]
-            if sub:
-                return tier, sorted(sub, key=_evidence_sort_key, reverse=True)[0]
-        return None, None
-
-    tier, chosen = _best(pool)
-    if fallback:
-        ftier, fchosen = _best(fallback)
-        if fchosen is not None and (tier is None or (ftier is not None and ftier < tier)):
-            return fchosen
-    return chosen
+    """先在近期資料中依相關性、時間排序，無合格資料時才使用備援。"""
+    for candidates in (pool, fallback or []):
+        eligible = [r for r in candidates if not is_long_term_infra_pr(bulletin_text(r))]
+        if eligible:
+            tier = min(map(evidence_tier, eligible))
+            return max((r for r in eligible if evidence_tier(r) == tier), key=_evidence_sort_key)
+    return None
 
 
 def extract_json_array(raw_text: str) -> list[dict]:
@@ -960,31 +953,34 @@ def load_scores() -> list[dict[str, Any]]:
     return [r for r in rows if isinstance(r, dict)]
 
 
-def fetch_latest_official_wra_bulletin(park_id: str) -> dict[str, Any] | None:
-    """唯讀查該園區最新一筆官方水利署通報（wra_drought_warning / wra_bulletin）。
-
-    查無列或 DB 連線失敗時回傳 ``None``（呼叫端維持原代表證據）。
-    """
-    sql = (
-        "SELECT json_agg(json_build_object("
-        "'id', id, 'park_id', park_id, 'source_type', source_type, "
-        "'published_date', published_date::text, 'published_at', published_at::text, "
-        "'title', title, 'content', left(content, 4000), 'url', url)) "
-        "FROM (SELECT id, park_id, source_type, published_date, published_at, title, content, url "
-        "FROM automation.news_bulletins "
-        f"WHERE park_id = {sql_lit(park_id)} "
-        "AND source_type IN ('wra_drought_warning', 'wra_bulletin') "
-        "ORDER BY published_date DESC, published_at DESC, id DESC LIMIT 1) t;"
-    )
+def matrix_candidates(scores: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """以 DB 原文篩選，保留快取評分，補上尚未進入 LLM 批次的新公報。"""
+    cached = {int(s["bulletin_id"]): s for s in scores}
     try:
-        out = psql_json(sql)
-    except Exception as exc:  # noqa: BLE001 - DB 不可用時不得中斷矩陣寫入
-        print(f"[upsert] WARN: {park_id} 官方水利署通報查詢失敗：{exc}", file=sys.stderr)
-        return None
-    if not out or not isinstance(out, list) or not out:
-        return None
-    row = out[0]
-    return row if isinstance(row, dict) else None
+        live = fetch_bulletins()
+    except Exception as exc:
+        print(f"[upsert] WARN: 公報查詢失敗，使用快取：{exc}", file=sys.stderr)
+        return scores
+    candidates = []
+    for row in live:
+        if row["park_id"] not in PARK_IDS or is_long_term_infra_pr(bulletin_text(row)):
+            continue
+        bid = int(row["id"])
+        title, content = row["title"], row["content"]
+        if is_official_water_bulletin(row):
+            level, matched = parse_wra_official_impact(title, content)
+            quote = f"{title}｜官方通報等級：{matched}"
+            model = "wra_official_drought_warning"
+        elif bid in cached:
+            candidates.append({**cached[bid], **row})
+            continue
+        else:
+            level, _ = classify_rule_impact(title, content, row["source_type"])
+            quote = (content if row["source_type"] == "cwa_forecast_7d" else title)[:400]
+            model = "rule_scored"
+        candidates.append(dict(row, bulletin_id=bid, impact_level=level,
+                               evidence_quote=quote, scorer_model=model))
+    return candidates
 
 
 def sync_bulletin_impacts() -> int:
@@ -1087,9 +1083,9 @@ def sync_bulletin_impacts() -> int:
 
 def build_matrix_rows() -> list[dict[str, Any]]:
     cfg = load_parks_config()
-    scores = load_scores()
+    scores = load_scores() if SCORES_JSON.exists() else []
     by_park: dict[str, list[dict[str, Any]]] = {}
-    for s in scores:
+    for s in matrix_candidates(scores):
         pid = s.get("park_id")
         if pid in PARK_IDS:
             by_park.setdefault(pid, []).append(s)
@@ -1117,47 +1113,14 @@ def build_matrix_rows() -> list[dict[str, Any]]:
         if latest_pct is None:
             print(f"[upsert] WARN: {park_id} 缺少 latest_storage_pct，略過最新列", file=sys.stderr)
             continue
-        cands = [s for s in by_park.get(park_id, []) if s.get("source_type") in LATEST_SOURCE_TYPES]
-        cands = [s for s in cands if str(s.get("published_date") or "") <= latest_date]
-        if not cands:
-            # 備援：以該園區「最新通報」為代表（最新一筆 published_date）
-            any_c = [
-                s for s in by_park.get(park_id, [])
-                if str(s.get("published_date") or "") <= latest_date
-            ]
-            if any_c:
-                newest = max(str(s.get("published_date") or "") for s in any_c)
-                cands = [s for s in any_c if str(s.get("published_date") or "") == newest]
-        if not cands:
-            print(f"[upsert] WARN: {park_id} 無可用的最新評分項目，略過最新列", file=sys.stderr)
-            continue
-        week = (dt.date.fromisoformat(latest_date) - dt.timedelta(days=7)).isoformat()
-        recent = [s for s in cands if str(s.get("published_date") or "") >= week]
-        pool = recent or cands
-        # 代表證據：排除防減災系統／盤點用地／氣候入口網站等非水情雜訊
-        chosen = select_latest_evidence(pool, fallback=cands)
+        cands = [s for s in by_park.get(park_id, [])
+                 if s.get("published_date") and s["published_date"] <= latest_date]
+        cutoff = (dt.date.fromisoformat(latest_date) - dt.timedelta(days=30)).isoformat()
+        recent = [s for s in cands if s["published_date"] >= cutoff]
+        chosen = select_latest_evidence(recent, fallback=cands)
         if chosen is None:
             print(f"[upsert] WARN: {park_id} 無可用的最新評分項目，略過最新列", file=sys.stderr)
             continue
-        # 官方水利署最新通報（唯讀）：若比快取評分項目更新，改採官方通報為代表證據
-        official = fetch_latest_official_wra_bulletin(park_id)
-        if official is not None:
-            official_date = str(official.get("published_date") or "")
-            cached_date = str(chosen.get("published_date") or "")
-            if official_date and official_date > cached_date:
-                off_level, matched = parse_wra_official_impact(
-                    str(official.get("title") or ""), str(official.get("content") or "")
-                )
-                off_title = str(official.get("title") or "")
-                chosen = {
-                    "impact_level": off_level,
-                    "evidence_quote": f"{off_title}｜官方通報等級：{matched}",
-                    "url": official.get("url"),
-                    "published_at": official.get("published_at"),
-                    "published_date": official_date,
-                    "bulletin_id": official.get("id"),
-                    "scorer_model": "wra_official_drought_warning",
-                }
         impact = int(chosen.get("impact_level"))
         for horizon in (14, 7):
             prob = storage_to_scarcity_prob(float(latest_pct), horizon)
@@ -1192,6 +1155,8 @@ def build_matrix_rows() -> list[dict[str, Any]]:
         if not pub_date:
             continue
         meta = cfg.get(park_id) or {}
+        if pub_date == meta.get("latest_date") or is_long_term_infra_pr(bulletin_text(s)):
+            continue
         reservoir_id = meta.get("primary_reservoir_id")
         if reservoir_id is None:
             continue

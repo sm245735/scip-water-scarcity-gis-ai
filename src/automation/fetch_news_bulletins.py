@@ -3,7 +3,7 @@
 
 設計重點
 --------
-1. 不依賴 psycopg2：僅用 Python 標準函式庫，並以 ``docker exec -i ... psql`` 寫入。
+1. 不依賴 psycopg2：縣市預報使用 requests，並以 ``docker exec -i ... psql`` 寫入。
 2. **絕不繞過** opendata.wra.gov.tw 的 ``/TSPD/`` anti-bot challenge：偵測到就記錄
    ``source_errors`` 並跳過該來源。
 3. **強制真實 published_at**：任何無法解析出真實發布時間的條目一律捨棄，並累計
@@ -49,7 +49,7 @@ DB_NAME = "thesis_recovery"
 JOB_NAME = "fetch_news_bulletins"
 
 VALID_PARKS = ("hsinchu", "central", "southern", "national")
-VALID_SOURCE_TYPES = ("wra_drought_warning", "wra_bulletin", "cwa_outlook", "park_news")
+VALID_SOURCE_TYPES = ("wra_drought_warning", "wra_bulletin", "cwa_outlook", "cwa_forecast_7d", "park_news")
 
 TW_TZ = dt.timezone(dt.timedelta(hours=8))
 MIN_YEAR = 2000
@@ -173,6 +173,15 @@ PARK_LABEL = {
 # --------------------------------------------------------------------------- #
 # 純函式（供單元測試 import）
 # --------------------------------------------------------------------------- #
+INFRA_PR_RE = re.compile(r"珍珠串|完工|動土|韌性網|防減災系統|揭牌|典禮|參訪|評鑑|招商|擴廠|開工|基礎建設|管線工程|計畫打造")
+SHORT_TERM_RE = re.compile(r"限水|減壓|枯旱|旱災|休耕|警戒|水情燈號|暴雨|豪雨|颱風|偏乾|梅雨|降雨機率|缺水危機")
+
+
+def is_long_term_infra_pr(title: str, content: str = "") -> bool:
+    text = f"{title} {content}"
+    return bool(INFRA_PR_RE.search(text) and not SHORT_TERM_RE.search(text))
+
+
 def _strip_noise(value: str) -> str:
     value = value.replace("\u3000", " ").replace("\xa0", " ")
     value = re.sub(r"[\u200b-\u200f\ufeff]", "", value)
@@ -423,11 +432,36 @@ def table_row_count(table: str) -> int:
 
 def insert_bulletins(records: list[dict], dry_run: bool = False) -> int:
     """批次寫入 ``automation.news_bulletins``（ON CONFLICT DO NOTHING）。"""
-    if not records:
-        return 0
     if dry_run:
         return 0
 
+    records = [
+        r for r in records
+        if r["source_type"] != "park_news"
+        or not is_long_term_infra_pr(r["title"], r.get("content", ""))
+    ]
+    if not records:
+        return 0
+
+    # 既有 schema 的 CHECK 僅允許四種來源。首次寫入預報時原子更新。
+    if any(r["source_type"] == "cwa_forecast_7d" for r in records):
+        allowed = ", ".join(sql_lit(t) for t in VALID_SOURCE_TYPES)
+        run_psql(f"""
+            DO $$
+            BEGIN
+                IF EXISTS (
+                    SELECT 1 FROM pg_constraint
+                    WHERE conrelid = 'automation.news_bulletins'::regclass
+                      AND conname = 'news_bulletins_source_type_check'
+                      AND position('cwa_forecast_7d' in pg_get_constraintdef(oid)) = 0
+                ) THEN
+                    ALTER TABLE automation.news_bulletins
+                        DROP CONSTRAINT news_bulletins_source_type_check,
+                        ADD CONSTRAINT news_bulletins_source_type_check
+                        CHECK (source_type IN ({allowed}));
+                END IF;
+            END $$;
+        """)
     before = table_row_count("automation.news_bulletins")
     chunk_size = 400
     for start in range(0, len(records), chunk_size):
@@ -875,7 +909,10 @@ def fetch_google_news(
         if not title or not url_item:
             dropped += 1
             continue
-        content = strip_html(item["description"])[:1000] or title
+        content = strip_html(item["description"]) or title
+        if source_type == "park_news" and is_long_term_infra_pr(title, content):
+            raw_meta["filtered_infra_pr"] = raw_meta.get("filtered_infra_pr", 0) + 1
+            continue
         # live 園區新聞守門：南部水庫新聞不得被歸到 hsinchu（回歸保護）。
         eff_park_id = park_id
         if source_type == "park_news":
@@ -978,6 +1015,25 @@ def fetch_wra_bulletins() -> tuple[list[dict], int, list[str], dict]:
     return records, dropped, errors, raw_meta
 
 
+def fetch_county_rss(url: str) -> tuple[str | None, str | None]:
+    try:
+        try:
+            import requests
+        except ModuleNotFoundError:
+            from pip._vendor import requests  # Windows Python with pip only
+        with requests.Session() as session:
+            response = session.get(url, headers=HTTP_HEADERS, timeout=15)
+            response.raise_for_status()
+            body = response.content.decode("utf-8-sig")
+            if looks_like_challenge(body, response.status_code):
+                return None, "anti-bot challenge"
+            return body, None
+    except ImportError as exc:
+        return None, str(exc)
+    except (requests.RequestException, UnicodeError) as exc:
+        return None, str(exc)
+
+
 def fetch_cwa_outlook() -> tuple[list[dict], int, list[str], dict]:
     records: list[dict] = []
     dropped = 0
@@ -1066,7 +1122,7 @@ def fetch_cwa_outlook() -> tuple[list[dict], int, list[str], dict]:
                 "county": county_name,
                 "url": feed_url,
             }
-            body, err = http_fetch(feed_url, timeout=15)
+            body, err = fetch_county_rss(feed_url)
             if err or body is None:
                 errors.append(f"cwa_county_rss[{park_id}] {county_name}: {err}")
                 entry["error"] = err
@@ -1078,7 +1134,7 @@ def fetch_cwa_outlook() -> tuple[list[dict], int, list[str], dict]:
             ) else []
             entry["items_found"] = len(items)
             added = 0
-            for idx, item in enumerate(items[:40]):
+            for item in items[:40]:
                 entry.setdefault("items", []).append(
                     {"title": item["title"][:300], "pubDate_raw": item["pub_date_raw"]}
                 )
@@ -1087,17 +1143,22 @@ def fetch_cwa_outlook() -> tuple[list[dict], int, list[str], dict]:
                 if published is None or not title:
                     dropped += 1
                     continue
-                url_item = (item["url"] or "").strip()
-                if not url_item:
-                    # 縣市預報 RSS 部分項目無 link，以 feed URL 加索引避免重複雜湊值
-                    url_item = f"{feed_url}#{idx}"
+                forecast = county_name in {"新竹縣", "臺中市", "臺南市"}
+                raw = re.sub(r"(?i)<br\s*/?>", "\n", html.unescape(item["description"]))
+                content = "\n".join(line.strip() for line in strip_html(raw).splitlines() if line.strip())
+                if published.tzinfo is None:
+                    published = published.replace(tzinfo=TW_TZ)
+                stamp = published.astimezone(TW_TZ).isoformat()
+                digest = hashlib.sha256(f"{stamp}|{title}|{content}".encode()).hexdigest()
+                url_item = f"{feed_url}#{digest}"
                 rec = make_record(
                     park_id=park_id,
-                    source_type="cwa_outlook",
-                    source_name=f"中央氣象署縣市預報（{county_name}）",
+                    source_type="cwa_forecast_7d" if forecast else "cwa_outlook",
+                    source_name=(f"中央氣象署官方7天預報｜{county_name}" if forecast
+                                 else f"中央氣象署縣市預報（{county_name}）"),
                     published_at=published,
                     title=title,
-                    content=strip_html(item["description"])[:1000] or title,
+                    content=content or title,
                     url=url_item,
                     is_provisional=True,
                 )
@@ -1147,6 +1208,7 @@ def fetch_cwa_outlook() -> tuple[list[dict], int, list[str], dict]:
 def run_live(dry_run: bool = False) -> dict:
     stats: dict[str, Any] = {
         "mode": "live",
+        "filtered_infra_pr": 0,
         "records_built": 0,
         "dropped_missing_published_at": 0,
         "dropped_invalid_record": 0,
@@ -1169,6 +1231,7 @@ def run_live(dry_run: bool = False) -> dict:
                 source_name,
                 GOOGLE_NEWS_MAX_ITEMS,
             )
+            stats["filtered_infra_pr"] += meta.get("filtered_infra_pr", 0)
             records.extend(recs)
             stats["dropped_missing_published_at"] += dropped
             stats["source_errors"].extend(errors)
