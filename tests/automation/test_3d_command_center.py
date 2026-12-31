@@ -146,6 +146,11 @@ class RoutingTests(unittest.TestCase):
 
 
 class BuilderTests(unittest.TestCase):
+    def test_compact_ring(self):
+        self.assertEqual(builder.compact_ring([[0, 0], [0.00001, 0], [1, 0], [0, 1]]),
+                         [[0, 0], [1, 0], [0, 1], [0, 0]])
+        self.assertEqual(builder.compact_ring([[0, 0], [1, 0], [2, 0], [0, 0]]), [])
+
     def test_forecast_grouping(self):
         rows = [{"park_id": park, "id": i, "content": "降雨機率 0%"}
                 for park in ("central", "hsinchu", "southern") for i in (2, 1)]
@@ -202,6 +207,7 @@ class BuilderTests(unittest.TestCase):
         with TemporaryDirectory() as tmp, patch.object(builder.db_bridge, "query_json", side_effect=OSError):
             out = Path(tmp) / "snapshot.html"
             builder.build(out)
+            self.assertLess(out.stat().st_size, 600000)
             html = out.read_text(encoding="utf8")
         self.assertNotRegex(html, r'(?i)(?:<(?:script|link)\b[^>]*(?:src|href)=|@import\s*|url\()\s*["\x27]?https?://')
         imports = json.loads(html.split('type="importmap">')[1].split("</script>")[0])
@@ -212,6 +218,26 @@ class BuilderTests(unittest.TestCase):
         })
         data = json.loads(html.split('type="application/json">')[1].split("</script>")[0])
         self.assertEqual(data["data_mode"], "fallback")
+        self.assertNotIn('id="history-reset"', html)
+        self.assertNotIn("回到即時", html)
+        self.assertIn("GIS 圖層疊加", html)
+        for key in ("watersheds", "parkPolys", "stations"):
+            self.assertIn(f'data-fx="{key}"', html)
+        for key, count, field in (("science_parks", 3, "park_id"), ("watersheds", 8, "reservoir_id")):
+            features = data[key]["features"]
+            self.assertEqual(len(features), count)
+            for feature in features:
+                self.assertTrue(feature["properties"][field])
+                geom = feature["geometry"]
+                coords = geom["coordinates"]
+                for polygon in ([coords] if geom["type"] == "Polygon" else coords):
+                    self.assertTrue(polygon)
+                    for ring in polygon:
+                        self.assertGreaterEqual(len(ring), 4)
+                        self.assertEqual(ring[0], ring[-1])
+                        self.assertTrue(all(a != b for a, b in zip(ring, ring[1:])))
+        self.assertEqual(len(data["cwa_stations"]), 39)
+        self.assertTrue(all(s["stno"] for s in data["cwa_stations"]))
         self.assertEqual(len(data["taiwan_counties"]["features"]), 22)
         self.assertEqual([p["park_id"] for p in data["parks"]], ["hsinchu", "central", "southern"])
         self.assertEqual(len(data["supply_edges"]), 8)

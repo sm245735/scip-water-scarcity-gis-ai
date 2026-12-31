@@ -7,7 +7,7 @@
    絕不修改 public / recovery schema、既有表，也不動 data/recovery/20260920/。
 2. 僅使用 Python 標準函式庫 + subprocess 呼叫 docker exec psql（不依賴 psycopg2 / sklearn）。
 3. 防未來資訊洩漏：歷史日期 d 只允許配對 data_date <= d 的最近一筆有效蓄水率；
-   最新日則優先採 config/parks_config.json 的 latest_date / latest_storage_pct。
+   最新列優先採 automation.wra_reservoir_official_backfill，查無資料時才使用園區設定。
 
 CLI：
     python src/automation/score_matrix_5x5.py --prepare-batch
@@ -160,7 +160,10 @@ RULE_ALERT_TERMS = (
     (1, ("水情藍燈", "轉藍燈", "水情正常")),
 )
 
-RESILIENCE_TITLE = re.compile(r"告別.*大旱|珍珠串|完工|動土|擴建|韌性網|超前部署|不缺水|蓄水率100%")
+RESILIENCE_TITLE = re.compile(
+    r"無感度過.*大旱|度過.*大旱|告別.*大旱|珍珠串|完工|動土|擴建|韌性網|超前部署|不缺水|蓄水率100%"
+    r"|衝回\s*[789]\d|狂飆.*9\d|下對地方|進帳|水情樂觀"
+)
 ACTIVE_ALERT = re.compile(r"限水|亮黃燈|亮橘燈|亮紅燈|減壓|減量|告急|不足[12一兩]成|個位數")
 
 RULE_IMPACT_KEYWORDS: tuple[tuple[int, tuple[str, ...]], ...] = (
@@ -291,9 +294,10 @@ def evidence_tier(row: dict[str, Any]) -> int:
     return 3
 
 
-def _evidence_sort_key(row: dict[str, Any]) -> tuple[str, str, bool, int]:
+def _evidence_sort_key(row: dict[str, Any]) -> tuple[str, bool, str, bool, int]:
     return (
         str(row.get("published_date") or ""),
+        "降雨機率" in bulletin_text(row),
         str(row.get("published_at") or ""),
         row.get("source_type") in ("cwa_forecast_7d", "wra_drought_warning", "wra_bulletin"),
         int(row.get("impact_level") or 0),
@@ -890,6 +894,23 @@ def score_with_mcode_cmd(batch_size: int = 12) -> int:
 # ---------------------------------------------------------------------------
 
 
+def fetch_latest_official_storage(reservoir_id: int) -> tuple[str, float] | None:
+    """查詢最新有效官方蓄水率，無資料或查詢失敗時由呼叫端使用園區設定。"""
+    sql = (
+        "SELECT obs_date::text, storage_rate_pct FROM automation.wra_reservoir_official_backfill "
+        f"WHERE reservoir_id = {int(reservoir_id)} AND storage_rate_pct BETWEEN 0 AND 100 "
+        "ORDER BY obs_date DESC, fetched_at DESC LIMIT 1;"
+    )
+    try:
+        out = run_psql(sql, timeout=30)
+        if not out:
+            return None
+        obs_date, pct = out.split("|")
+        return dt.date.fromisoformat(obs_date).isoformat(), float(pct)
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
+        return None
+
+
 def fetch_asof_storage_rate(reservoir_id: int, target_date: str) -> tuple[str, float] | None:
     """取 data_date <= target_date 的最近一筆有效蓄水率（排除隔離異常日與單日跳變）。"""
     excl = ", ".join(f"DATE '{d}'" for d in ISOLATED_DATES)
@@ -1103,31 +1124,37 @@ def build_matrix_rows() -> list[dict[str, Any]]:
         return champion_cache[key]
 
     # (1) 最新代表日期狀態列（h14 + h7）
+    today_taipei = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date().isoformat()
+    cutoff_30d = (dt.date.fromisoformat(today_taipei) - dt.timedelta(days=30)).isoformat()
+    latest_dates: dict[str, str] = {}
     for park_id in PARK_IDS:
-        meta = cfg.get(park_id)
-        if not meta or not meta.get("latest_date"):
-            print(f"[upsert] WARN: {park_id} 缺少 latest_date，略過最新列", file=sys.stderr)
+        meta = cfg.get(park_id) or {}
+        reservoir_id = meta.get("primary_reservoir_id")
+        official = fetch_latest_official_storage(reservoir_id) if reservoir_id is not None else None
+        obs_date, latest_pct = official or (meta.get("latest_date"), meta.get("latest_storage_pct"))
+        if not obs_date or latest_pct is None:
+            print(f"[upsert] WARN: {park_id} 缺少觀測日期或蓄水率，略過最新列", file=sys.stderr)
             continue
-        latest_date = meta["latest_date"]
-        latest_pct = meta.get("latest_storage_pct")
-        if latest_pct is None:
-            print(f"[upsert] WARN: {park_id} 缺少 latest_storage_pct，略過最新列", file=sys.stderr)
-            continue
-        cands = [s for s in by_park.get(park_id, [])
-                 if s.get("published_date") and s["published_date"] <= latest_date]
-        cutoff = (dt.date.fromisoformat(latest_date) - dt.timedelta(days=30)).isoformat()
-        recent = [s for s in cands if s["published_date"] >= cutoff]
-        chosen = select_latest_evidence(recent, fallback=cands)
+        recent = [
+            s for s in by_park.get(park_id, [])
+            if cutoff_30d <= (s.get("published_date") or "") <= today_taipei
+        ]
+        score_date = max([min(obs_date, today_taipei)] + [s["published_date"] for s in recent])
+        latest_dates[park_id] = score_date
+        chosen = select_latest_evidence(recent, fallback=[])
         if chosen is None:
-            print(f"[upsert] WARN: {park_id} 無可用的最新評分項目，略過最新列", file=sys.stderr)
-            continue
+            chosen = {
+                "impact_level": 1,
+                "evidence_quote": "近 30 日內無顯著缺水或限水警訊，依最新水庫蓄水狀況維持正常評級（I1）。",
+                "scorer_model": "recency_default_normal",
+            }
         impact = int(chosen.get("impact_level"))
         for horizon in (14, 7):
             prob = storage_to_scarcity_prob(float(latest_pct), horizon)
             lik = prob_to_likelihood(prob)
             rows.append(
                 {
-                    "score_date": latest_date,
+                    "score_date": score_date,
                     "park_id": park_id,
                     "horizon": horizon,
                     "prob_scarcity_pct": prob,
@@ -1152,10 +1179,13 @@ def build_matrix_rows() -> list[dict[str, Any]]:
         if park_id not in PARK_IDS:
             continue
         pub_date = s.get("published_date")
-        if not pub_date:
+        if not pub_date or pub_date > today_taipei:
             continue
         meta = cfg.get(park_id) or {}
-        if pub_date == meta.get("latest_date") or is_long_term_infra_pr(bulletin_text(s)):
+        # 歷史快取不得覆蓋或超前最新代表列。
+        if park_id in latest_dates and pub_date >= latest_dates[park_id]:
+            continue
+        if is_long_term_infra_pr(bulletin_text(s)):
             continue
         reservoir_id = meta.get("primary_reservoir_id")
         if reservoir_id is None:

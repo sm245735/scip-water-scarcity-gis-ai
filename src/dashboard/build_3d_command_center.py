@@ -96,6 +96,49 @@ def rounded(coords):
     return round(coords, 4)
 
 
+def compact_ring(coords):
+    points = []
+    for pt in rounded(coords):
+        if not points or pt != points[-1]:
+            points.append(pt)
+    if points and points[0] != points[-1]:
+        points.append(points[0])
+    if len(points) < 4 or len(set(map(tuple, points))) != len(points) - 1:
+        return []
+    # Integer grid avoids cancellation for tiny triangles after rounding.
+    grid = [(round(x * 10000), round(y * 10000)) for x, y in points]
+    if not sum(x * v - y * u for (x, y), (u, v) in zip(grid, grid[1:])):
+        return []
+    return points
+
+
+def compact_polygons(collection, fields):
+    features = []
+    for feature in collection["features"]:
+        geom = feature["geometry"]
+        single = geom["type"] == "Polygon"
+        coords = geom["coordinates"]
+        polygons = []
+        for poly in ([coords] if single else coords):
+            rings = [compact_ring(r) for r in poly]
+            if rings and rings[0]:
+                polygons.append([r for r in rings if r])
+        if polygons:
+            features.append(dict(type="Feature",
+                                 properties={k: feature["properties"].get(k) for k in fields.split()},
+                                 geometry=dict(type=geom["type"], coordinates=polygons[0] if single else polygons)))
+    return dict(type="FeatureCollection", features=features)
+
+
+def cwa_stations():
+    fields = "stno stname height city station_class serves_reservoirs".split()
+    stations = []
+    for feature in read_json(GIS / "selected_cwa_stations.geojson")["features"]:
+        lon, lat = rounded(feature["geometry"]["coordinates"])
+        stations.append(dict(lon=lon, lat=lat, **{k: feature["properties"].get(k) for k in fields}))
+    return stations
+
+
 def anchor(geometry):
     # Use the centroid of the largest exterior ring for multi-site parks.
     def centroid(poly):
@@ -229,8 +272,11 @@ def payload():
     for feature in counties["features"]:
         geom = feature["geometry"]
         geom["coordinates"] = rounded(geom["coordinates"])
-    anchors = {f["properties"]["park_id"]: anchor(f["geometry"])
-               for f in read_json(GIS / "science_parks.geojson")["features"]}
+    sites = read_json(GIS / "science_parks.geojson")
+    anchors = {f["properties"]["park_id"]: anchor(f["geometry"]) for f in sites["features"]}
+    basins = GIS / "reservoir_watersheds.geojson"
+    if not basins.exists():
+        basins = GIS / "key_reservoir_polygons.geojson"
     parks, reservoirs, edges = [], [], []
     stations = {}
     for park in read_json(ROOT / "config/parks_config.json")["parks"]:
@@ -262,6 +308,9 @@ def payload():
     live = all(DROUGHT.keys() <= db[k].keys() for k in ("latest", "minimum")) and all(
         anchors.keys() <= db[k].keys() for k in ("risk", "usage"))
     return dict(taiwan_counties=counties, reservoirs=reservoirs, parks=parks, supply_edges=edges,
+                science_parks=compact_polygons(sites, "park_id name area_km2"),
+                watersheds=compact_polygons(read_json(basins), "reservoir_id park_id name basin_name ws_name area_km2"),
+                cwa_stations=cwa_stations(),
                 generated_at=datetime.now(timezone(timedelta(hours=8))).isoformat(timespec="seconds"),
                 data_mode="live_db" if live else "fallback",
                 paired_stations_by_reservoir=stations, **drawer_sections())
@@ -302,6 +351,7 @@ select{max-width:100%}
 
 /* ---------- HUD ---------- */
 #hud{top:14px;left:14px;width:332px;max-width:calc(100vw - 28px);padding:12px 13px 11px}
+@media(min-width:769px){#hud{max-height:calc(100vh - 28px);overflow-y:auto;scrollbar-width:thin}}
 #hud.collapsed{padding-bottom:9px}
 .hud-row{display:flex;align-items:flex-start;gap:8px}
 .hud-title{flex:1;min-width:0}
@@ -439,9 +489,10 @@ select{max-width:100%}
 .lil-gui.root{display:none!important}
 #history-bar{position:fixed;top:12px;right:14px;z-index:6;display:flex;align-items:center;gap:6px;
   padding:6px 10px;border-radius:10px;background:rgba(8,22,40,0.84);border:1px solid rgba(56,189,248,0.32);
-  backdrop-filter:blur(10px);font-size:12px;white-space:nowrap;max-width:calc(100vw - 634px)}
+  backdrop-filter:blur(10px);font-size:12px;white-space:nowrap;width:480px;max-width:calc(100vw - 634px)}
 #history-bar.active{border-color:#fbbf24;box-shadow:0 0 14px #fbbf2433}
-#history-preset{min-width:0}
+#history-preset{flex:1;min-width:0;max-width:none}
+#history-date{margin-left:auto}
 #history-date{color-scheme:dark;background:#0b2238;color:inherit;border:1px solid #35617a;border-radius:6px;padding:4px;font:inherit}
 .hb-title,.verification strong{color:#fcd58c;font-weight:700}
 .verification article{margin-top:8px;padding:8px;background:#102b42;border-radius:8px}
@@ -477,14 +528,13 @@ select{max-width:100%}
   <select id="history-preset" aria-label="選擇歷史標竿日">
     <option value="">即時狀況（最新）</option>
     <option value="2021-05-29">2021-05-29｜百年大旱谷底</option>
-    <option value="2021-05-15">2021-05-15｜大旱高峰（14天前預測驗證）</option>
+    <option value="2021-05-15">2021-05-15｜大旱高峰（14日驗證）</option>
     <option value="2021-04-15">2021-04-15｜大旱升溫預警</option>
     <option value="2021-06-07">2021-06-07｜梅雨解旱轉折</option>
     <option value="2023-05-30">2023-05-30｜南部枯旱紅燈</option>
     <option value="2024-02-29">2024-02-29｜三園區測試期對照</option>
   </select>
   <input type="date" id="history-date" min="2014-01-01" max="2026-12-30" aria-label="選擇歷史日期">
-  <button type="button" id="history-reset" class="mini" hidden>↩ 回到即時</button>
 </div>
 
 <header id="hud" class="card">
@@ -506,6 +556,10 @@ select{max-width:100%}
     <label>輸送流速<input type="range" data-fx="flowSpeed" min=".1" max="3" step=".05"></label>
     <label>顯示標籤<input type="checkbox" data-fx="labels"></label>
     <label>地形高度<input type="range" data-fx="terrain" min=".4" max="1.8" step=".05"></label>
+    <div class="lbl key">GIS 圖層疊加</div>
+    <label>水庫集水區<input type="checkbox" data-fx="watersheds"></label>
+    <label>科學園區範圍<input type="checkbox" data-fx="parkPolys"></label>
+    <label>氣象觀測站 (39)<input type="checkbox" data-fx="stations"></label>
   </div>
   <div id="info-pop" class="info" hidden>
     <b>說明：</b><br>
@@ -564,6 +618,14 @@ select{max-width:100%}
       <span class="lg-i"><b style="--c:#dc2626"></b>紅 20–25</span>
     </span>
   </div>
+  <div class="lg-row"><span class="lg-t">GIS 圖層</span>
+    <span class="lg-scale">
+      <span class="lg-i"><b style="--c:#38bdf8"></b>水庫集水區</span>
+      <span class="lg-i"><b style="--c:#ffb703"></b>科學園區</span>
+      <span class="lg-i"><b style="--c:#34d399"></b>氣象站</span>
+      <span class="lg-i"><b style="--c:#7dd3fc"></b>雨量站</span>
+    </span>
+  </div>
 </div>
 
 <div id="labels"></div>
@@ -581,6 +643,9 @@ const el=id=>document.getElementById(id);
 const data=JSON.parse(el("cc3d-data").textContent);
 const state=window.__CC3D_STATE__={focusedPark:null,mlHorizon:"d14",activeTab:"overview",
   historyDate:null,historyData:null,historyLoaded:false,
+  layers:{watersheds:true,parkPolys:true,stations:true},
+  layerCounts:{watersheds:data.watersheds.features.length,parkPolys:data.science_parks.features.length,
+    stations:data.cwa_stations.length},
   ready:false,data:data,mode:"realtime",paused:false,selected:-1,selectedTarget:{kind:"overview",name:"全臺"},
   frames:0,physicsTicks:0,reservoirCount:data.reservoirs.length,parkCount:data.parks.length,rates:[]
 };
@@ -703,6 +768,12 @@ radar.position.set(-0.4,0,0.4);
 scene.add(radar);
 
 /* ---------------- counties ---------------- */
+function polygonShape([outer,...holes]){
+  const ring=coords=>coords.map(pt=>{const v=point(pt[0],pt[1]);return new T.Vector2(v.x,-v.z);});
+  const shape=new T.Shape(ring(outer));
+  shape.holes=holes.map(h=>new T.Path(ring(h)));
+  return shape;
+}
 const countyMeshes=[];
 const coastLines=new T.Group();
 scene.add(coastLines);
@@ -714,11 +785,7 @@ data.taiwan_counties.features.forEach(feature=>{
   const far=OUTLY[cname]?1:0;
   const shapes=[];
   for(const poly of (g.type==="Polygon"?[g.coordinates]:g.coordinates)){
-    const outer=poly[0],holes=poly.slice(1);
-    const ring=coords=>coords.map(pt=>{const v=point(pt[0],pt[1]);return new T.Vector2(v.x,-v.z);});
-    const shape=new T.Shape(ring(outer));
-    shape.holes=holes.map(h=>new T.Path(ring(h)));
-    shapes.push(shape);
+    shapes.push(polygonShape(poly));
   }
   const geo=new T.ExtrudeGeometry(shapes,{depth:depth,bevelEnabled:true,bevelThickness:0.028,
     bevelSize:0.022,bevelSegments:2,curveSegments:1});
@@ -747,6 +814,101 @@ data.taiwan_counties.features.forEach(feature=>{
     addLine(poly[0],depth+0.035,0x7dd3fc,far?0.24:0.88);
   }
 });
+
+/* ---------------- GIS overlays ---------------- */
+const terrainRay=new T.Raycaster(),downVec=new T.Vector3(0,-1,0);
+function terrainTopY(lon,lat){
+  terrainRay.set(point(lon,lat,5),downVec);
+  const hits=terrainRay.intersectObjects(countyMeshes,false);
+  return hits.length?hits[0].point.y:0.36;
+}
+function polygonMaxY(rings){
+  const outer=rings[0],n=outer.length-1,count=Math.min(11,n);
+  let lon=0,lat=0;
+  const bounds=new T.Box3();
+  for(let i=0;i<n;i++){
+    const [x,y]=outer[i];
+    lon+=x; lat+=y;
+    bounds.expandByPoint(point(x,y));
+  }
+  let top=terrainTopY(lon/n,lat/n);
+  for(let i=0;i<count;i++) top=Math.max(top,terrainTopY(...outer[Math.floor(i*n/count)]));
+  // A narrow county crossing can fall between samples. Bound its bevel too.
+  for(const mesh of countyMeshes){
+    const box=mesh.geometry.boundingBox;
+    if(box.max.x>=bounds.min.x&&box.min.x<=bounds.max.x&&
+       box.max.z>=bounds.min.z&&box.min.z<=bounds.max.z) top=Math.max(top,box.max.y);
+  }
+  return top;
+}
+const watershedLayer=new T.Group(),parkPolyLayer=new T.Group(),stationLayer=new T.Group();
+const gisLayers={watersheds:watershedLayer,parkPolys:parkPolyLayer,stations:stationLayer};
+scene.add(watershedLayer,parkPolyLayer,stationLayer);
+function addPolygons(layer,collection,style){
+  for(const {geometry:g,properties} of collection.features){
+    for(const rings of (g.type==="Polygon"?[g.coordinates]:g.coordinates)){
+      const baseY=polygonMaxY(rings);
+      function place(obj,lift,opacity){
+        obj.userData={baseY,lift,opacity,parkId:properties.park_id};
+        obj.position.y=baseY+lift;
+        obj.renderOrder=-style.offset*2+(obj.isLine?1:0);
+        layer.add(obj);
+      }
+      const geo=new T.ShapeGeometry(polygonShape(rings));
+      geo.rotateX(-Math.PI/2);
+      place(new T.Mesh(geo,new T.MeshBasicMaterial({
+        color:style.fill,opacity:style.face[0],transparent:true,depthWrite:false,side:T.DoubleSide,
+        polygonOffset:true,polygonOffsetFactor:style.offset,polygonOffsetUnits:style.offset
+      })),style.lift,style.face);
+      for(const coords of rings){
+        const pts=coords.map(([x,y])=>point(x,y,0));
+        place(new T.Line(new T.BufferGeometry().setFromPoints(pts),new T.LineBasicMaterial({
+          color:style.line,opacity:style.edge[0],transparent:true,depthWrite:false
+        })),style.lift+style.extra,style.edge);
+      }
+    }
+  }
+}
+// Opacity triples are national, focused and dimmed.
+addPolygons(watershedLayer,data.watersheds,{fill:0x38bdf8,line:0xbae6fd,offset:-1,
+  lift:0.014,extra:0.004,face:[0.34,0.44,0.08],edge:[0.96,1.0,0.22]});
+addPolygons(parkPolyLayer,data.science_parks,{fill:0xffb703,line:0xfef08a,offset:-2,
+  lift:0.032,extra:0.005,face:[0.68,0.82,0.14],edge:[1.0,1.0,0.30]});
+const stemGeo=new T.CylinderGeometry(0.009,0.009,0.12),pinGeo=new T.OctahedronGeometry(0.044);
+const dotGeo=new T.CircleGeometry(0.032,16).rotateX(-Math.PI/2);
+for(const s of data.cwa_stations){
+  const group=new T.Group(),baseY=terrainTopY(s.lon,s.lat);
+  group.position.copy(point(s.lon,s.lat,baseY));
+  group.userData={kind:"station",station:s,baseY,lift:0};
+  const color=s.station_class==="rain_only"?0x7dd3fc:0x34d399;
+  const stem=new T.Mesh(stemGeo,new T.MeshBasicMaterial({color,transparent:true}));
+  const head=new T.Mesh(pinGeo,new T.MeshStandardMaterial({color,emissive:color,transparent:true}));
+  const dot=new T.Mesh(dotGeo,new T.MeshBasicMaterial({color,transparent:true,opacity:0.9,depthWrite:false}));
+  dot.position.y=0.012;
+  stem.position.y=0.06;
+  head.position.y=0.14;
+  group.add(stem,head,dot);
+  stationLayer.add(group);
+}
+function fadeLayers(blend){
+  const park=data.parks.find(p=>p.park_id===state.focusedPark);
+  for(const layer of [watershedLayer,parkPolyLayer]){
+    for(const obj of layer.children){
+      const {opacity,parkId}=obj.userData;
+      const target=opacity[!park?0:parkId===park.park_id?1:2];
+      obj.material.opacity=T.MathUtils.lerp(obj.material.opacity,target,blend);
+    }
+  }
+  const names=park?supplyFor(park).map(r=>r.name):[];
+  for(const group of stationLayer.children){
+    const serves=group.userData.station.serves_reservoirs;
+    const target=!park||names.some(name=>serves?.includes(name))?1:0.2;
+    for(const {material} of group.children){
+      material.userData.baseOpacity??=material.opacity;
+      material.opacity=T.MathUtils.lerp(material.opacity,target*material.userData.baseOpacity,blend);
+    }
+  }
+}
 
 /* ---------------- reservoirs ---------------- */
 const world=new C.World();
@@ -794,9 +956,9 @@ const reservoirs=data.reservoirs.map((r,idx)=>{
 const parks=data.parks.map((p,idx)=>{
   const group=new T.Group();
   group.position.copy(at(p,0));
-  const pad=new T.Mesh(new T.CylinderGeometry(0.30,0.345,0.07,8),
-    new T.MeshStandardMaterial({color:0x0d2f47,roughness:0.55,metalness:0.35,emissive:0x08202f}));
-  pad.position.y=0.035;
+  const pad=new T.Mesh(new T.CylinderGeometry(0.16,0.19,0.05,8),
+    new T.MeshStandardMaterial({color:0x0d2f47,roughness:0.55,metalness:0.35,emissive:0x08202f,transparent:true,opacity:0.55}));
+  pad.position.y=0.025;
   pad.rotation.y=Math.PI/8;
   group.add(pad);
   const pillarMat=new T.MeshStandardMaterial({color:0x1d5b9b,emissive:0x38bdf8,emissiveIntensity:1.4,
@@ -1085,6 +1247,10 @@ function uniqueNews(rows){
   return [...best.values()].sort((a,b)=>String(b.published_date).localeCompare(String(a.published_date)));
 }
 function forecast(r){
+  const raw=r.published_at??r.published_date;
+  const iso=/^(\d{4}-\d{2}-\d{2})T([01]\d:[0-5]\d|2[0-3]:[0-5]\d)/.exec(raw);
+  const published=iso&&Number.isFinite(Date.parse(raw))&&new Date(iso[1]).toISOString().startsWith(iso[1])
+    ?"發布時間："+iso[1]+" "+iso[2]:raw;
   const text=[r.title,r.content].filter(Boolean).join("\n").normalize("NFKC");
   const county=r.source_name?.split("｜").pop()??"";
   const rain=text.match(/降雨(?:機率|概率)?[\s:為]*([0-9]{1,3})\s*%/);
@@ -1093,7 +1259,7 @@ function forecast(r){
   const lines=String(r.content??"").split(/\r?\n/).filter(Boolean);
   const preview=lines.slice(0,2).map(esc).join("<br>");
   return '<article class="weather">'+badge(county+(rain?" 降雨 "+rain[1]+"%":" 降雨機率未提供"),1)+
-    (temp?" "+temp[1]+"–"+temp[2]+"°C":"")+muted(r.published_at??r.published_date)+link(r.url,r.title)+
+    (temp?" "+temp[1]+"–"+temp[2]+"°C":"")+muted(published)+link(r.url,r.title)+
     "<p>"+preview+"</p>"+(lines.length>2?"<details><summary>其餘預報</summary>"+lines.slice(2).map(esc).join("<br>")+"</details>":"")+"</article>";
 }
 function news(id){
@@ -1178,7 +1344,7 @@ function verification(park){
         err<=10?"🟡 誤差 5–10pp（趨勢吻合）":"⚠️ 劇烈波動誤差")+'</span></div>';
       if(h.prob_lt30_h14_pct!=null) html+=kv("14 天前缺水機率 (<30%)",pct(h.prob_lt30_h14_pct));
     }
-    html+='<div>5×5 風險燈號 ・ '+(row?.risk_score==null?"無紀錄":
+    html+='<div>當日公報矩陣 ・ '+(row?.risk_score==null?"未登錄（上列燈號係由實測蓄水率推算）":
       (risk.source==="5×5 歷史紀錄"?"當日 "+date:"最近紀錄 "+esc(row.score_date??"日期未提供"))+
       " "+riskPill(Number(row.risk_score)))+'</div>';
     if(park) html+=supplyFor(p).map(r=>kv(r.name,pct(state.rates[reservoirIndex(r)]))).join("");
@@ -1310,7 +1476,6 @@ function syncHistory(){
   const date=state.historyDate??"";
   dateInput.value=date;
   preset.value=date;
-  el("history-reset").hidden=!date;
   el("history-bar").classList.toggle("active",!!date);
   el("stamp").textContent=date?"歷史回放模式 ・ "+date:liveStamp;
 }
@@ -1347,7 +1512,6 @@ dateInput.onchange=()=>{
   if(dateInput.validity.valid) loadHistory(dateInput.value);
   else {dateInput.reportValidity();syncHistory();}
 };
-el("history-reset").onclick=()=>setMode("realtime");
 function setMode(mode,history=null){
   if(!Object.hasOwn(modes,mode)) return;
   ++historyRequest;
@@ -1449,22 +1613,30 @@ el("sites").onchange=e=>focusSite(Number(e.target.value));
 const pickables=[];
 for(const o of reservoirs) pickables.push(o.group);
 for(const o of parks) pickables.push(o.group);
+const siteCount=pickables.length;
+pickables.push(...stationLayer.children);
 renderer.domElement.addEventListener("click",e=>{
   const rect=renderer.domElement.getBoundingClientRect();
   const mouse=new T.Vector2(((e.clientX-rect.left)/rect.width)*2-1,-((e.clientY-rect.top)/rect.height)*2+1);
   const ray=new T.Raycaster();
   ray.setFromCamera(mouse,camera);
-  const hits=ray.intersectObjects(pickables,true);
+  const hits=ray.intersectObjects(stationLayer.visible?pickables:pickables.slice(0,siteCount),true);
   if(!hits.length) return;
   let obj=hits[0].object;
   while(obj&&!obj.userData.kind) obj=obj.parent;
   if(!obj) return;
+  if(obj.userData.kind==="station"){
+    const s=obj.userData.station,serves=s.serves_reservoirs;
+    const cls=s.station_class==="rain_only"?"雨量站":"綜觀氣象站";
+    showToast(`📍 ${s.stname}（${s.stno}）｜${cls}｜海拔 ${s.height}｜對應水庫：${Array.isArray(serves)?serves.join("、"):serves||"—"}`);
+    return;
+  }
   const idx=obj.userData.kind==="park"?obj.userData.index:data.parks.length+obj.userData.index;
   focusSite(idx);
 });
 
 /* ---------------- lil-gui ---------------- */
-const opts={autoRotate:true,autoSpeed:0.45,flowSpeed:1,labels:true,arcs:true,terrain:1};
+const opts={autoRotate:true,autoSpeed:0.45,flowSpeed:1,labels:true,arcs:true,terrain:1,...state.layers};
 const gui=new GUI();
 gui.hide();
 gui.domElement.style.setProperty('display', 'none', 'important');
@@ -1476,7 +1648,14 @@ for(const input of document.querySelectorAll("[data-fx]")){
     if(key==="autoSpeed") controls.autoRotateSpeed=v;
     if(key==="labels") labelHost.style.display=v?"block":"none";
     if(key==="arcs") arcs.visible=v;
-    if(key==="terrain") for(const m of countyMeshes) m.scale.y=v;
+    if(gisLayers[key]) gisLayers[key].visible=state.layers[key]=v;
+    if(key==="terrain"){
+      for(const m of countyMeshes) m.scale.y=v;
+      coastLines.scale.y=v;
+      for(const layer of Object.values(gisLayers)) for(const obj of layer.children){
+        obj.position.y=obj.userData.baseY*v+obj.userData.lift;
+      }
+    }
   };
 }
 
@@ -1778,6 +1957,7 @@ function frame(now){
   controls.update();
 
   const blend=1-Math.exp(-7*dt);
+  fadeLayers(blend);
   for(const o of [...reservoirs,...parks]){
     o.fade=T.MathUtils.lerp(o.fade??1,o.dim?(o.p?0.22:0.24):1,blend);
     if(Math.abs(o.fade-1)<0.001) o.fade=1;

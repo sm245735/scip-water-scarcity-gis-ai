@@ -38,6 +38,9 @@ class TestCompleteness(unittest.TestCase):
             ("臺中水情綠燈，新竹水情黃燈", 3),
             ("枯水期水情提醒綠燈", 2),
             ("告別大旱，水情正常", 1),
+            ("史上最少冬雨、梅雨季遲到...2300萬人為何能無感度過「大旱」？解密串起全台水庫的幕後功臣 - 今周刊", 1),
+            ("巴威豪雨下對地方！德基水庫「暴食」颱風雨 蓄水率5天內狂飆衝回92％ - 民視財經網", 1),
+            ("今年台灣不缺水？專家曝水情樂觀3原因 關注枯水期尤其中南部是關鍵 - 好房網News", 1),
         ]:
             with self.subTest(title=title):
                 self.assertEqual(matrix.classify_rule_impact(title, "")[0], expected)
@@ -65,6 +68,62 @@ class TestCompleteness(unittest.TestCase):
         self.assertIs(matrix.select_latest_evidence([noise, older, water]), water)
         self.assertIs(matrix.select_latest_evidence([water, official]), official)
         self.assertIs(matrix.select_latest_evidence([noise], [water]), water)
+
+    def _matrix_rows(self, bulletins, storage="2026-12-30|72.5", scores=None):
+        meta = dict(primary_reservoir_id=42, latest_date="2026-12-29", latest_storage_pct=40)
+        with (
+            patch.object(matrix.dt, "datetime") as clock,
+            patch.object(matrix, "PARK_IDS", ("hsinchu",)),
+            patch.object(matrix, "load_parks_config", return_value={"hsinchu": meta}),
+            patch.object(matrix, "SCORES_JSON") as cache,
+            patch.object(matrix, "load_scores", return_value=scores or []),
+            patch.object(matrix, "fetch_bulletins", return_value=bulletins),
+            patch.object(matrix, "fetch_champion_model_version", return_value=None),
+            patch.object(matrix, "fetch_asof_storage_rate", return_value=("2026-12-30", 40)),
+            patch.object(matrix, "run_psql", return_value=storage) as query,
+        ):
+            cache.exists.return_value = True
+            clock.now.return_value = datetime(2027, 1, 1, tzinfo=timezone(timedelta(hours=8)))
+            rows = matrix.build_matrix_rows()
+            clock.now.assert_called_once_with(timezone(timedelta(hours=8)))
+            query.assert_called_once()
+            self.assertIn("reservoir_id = 42", query.call_args.args[0])
+        self.assertEqual([r["horizon"] for r in rows], [7, 14])
+        return rows
+
+    def test_matrix_recency_default(self):
+        old = dict(id=1, park_id="hsinchu", source_type="wra_drought_warning",
+                   published_date="2026-12-01", title="三階限水", content="")
+        future = dict(old, id=2, published_date="2027-01-02")
+        cached = dict(old, bulletin_id=3, published_date="2026-12-30", impact_level=5)
+        for row in self._matrix_rows([old, future], scores=[cached]):
+            self.assertEqual(row["score_date"], "2026-12-30")
+            self.assertEqual(row["impact_level"], 1)
+            self.assertEqual(row["scorer_model"], "recency_default_normal")
+            for key in ("source_url", "source_published_at", "bulletin_id"):
+                self.assertIsNone(row[key])
+        for row in self._matrix_rows([dict(old, published_date="2026-12-02")]):
+            self.assertEqual(row["impact_level"], 5)
+
+    def test_matrix_forecast_after_observation(self):
+        forecast = dict(id=1, park_id="hsinchu", source_type="cwa_forecast_7d",
+                        published_date="2026-12-31", published_at="2026-12-31 18:00",
+                        title="一週天氣預報", content="多雲")
+        detailed = dict(forecast, id=2, published_at="2026-12-31 06:00", content="18°C 降雨機率 30%")
+        for row in self._matrix_rows([forecast, detailed]):
+            self.assertEqual(row["score_date"], "2026-12-31")
+            self.assertEqual(row["bulletin_id"], 2)
+            self.assertEqual(row["evidence_quote"], detailed["content"])
+            self.assertEqual(row["prob_scarcity_pct"], matrix.storage_to_scarcity_prob(72.5, row["horizon"]))
+
+    def test_matrix_storage_fallback_and_clamp(self):
+        with patch.object(matrix, "run_psql", side_effect=RuntimeError("offline")):
+            self.assertIsNone(matrix.fetch_latest_official_storage(42))
+        for row in self._matrix_rows([], storage=""):
+            self.assertEqual(row["score_date"], "2026-12-29")
+            self.assertEqual(row["prob_scarcity_pct"], matrix.storage_to_scarcity_prob(40, row["horizon"]))
+        for row in self._matrix_rows([], storage="2027-01-02|70"):
+            self.assertEqual(row["score_date"], "2027-01-01")
 
     def test_southern(self):
         for title, body in [("南化水庫", ""), ("水情", "曾文與烏山頭")]:
