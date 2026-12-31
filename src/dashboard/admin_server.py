@@ -91,6 +91,7 @@ SESSION_COOKIE_MAX_AGE = 43200
 
 #: 需要登入才能瀏覽的頁面（未登入 → 302 /login）
 PROTECTED_PAGES = (
+    "/3d",
     "/",
     "/map",
     "/index.html",
@@ -188,6 +189,21 @@ NEWS_IMPACT_COLUMN_TYPES: dict[str, str] = {
 NEWS_IMPACT_COLUMNS_TTL = 5.0
 
 MAP_HTML = REPO_ROOT / "data" / "dashboard" / "taiwan_science_parks_map.html"
+COMMAND_CENTER_3D_HTML = REPO_ROOT / "data" / "dashboard" / "command_center_3d.html"
+VENDOR_3D_LIBS_DIR = REPO_ROOT / "data" / "dashboard" / "vendor" / "3d-libs"
+VENDOR_MIME = {
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".wasm": "application/wasm",
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+}
 THESIS_HTML = REPO_ROOT / "data" / "dashboard" / "thesis_dashboard.html"
 THESIS_HTML_ROUTE = "/論文資料視覺化儀表板.html"
 
@@ -1599,6 +1615,8 @@ class JobManager:
         elif action == "rebuild_dashboards":
             steps.append(([sys.executable, str(BUILD_MAP_PY)], REPO_ROOT))
             steps.append(([sys.executable, str(BUILD_DASHBOARD_PY)], REPO_ROOT))
+            builder = REPO_ROOT / "src" / "dashboard" / "build_3d_command_center.py"
+            steps.append(([sys.executable, str(builder)], REPO_ROOT))
         elif action == "run_tests":
             steps.append(
                 (
@@ -2309,6 +2327,24 @@ class AdminHandler(BaseHTTPRequestHandler):
             self._send(200, body, "text/html; charset=utf-8")
             return
 
+        if path.startswith("/3d-libs/"):
+            name = path[len("/3d-libs/"):]
+            if any(c in name for c in ("\0", "\\", ":")) or ".." in name.split("/"):
+                self._send_json(403, {"error": "forbidden"})
+                return
+            try:
+                base = VENDOR_3D_LIBS_DIR.resolve()
+                asset = (base / name).resolve()
+                asset.relative_to(base)
+                if not asset.is_file():
+                    raise FileNotFoundError
+                body = asset.read_bytes()
+            except (ValueError, RuntimeError, OSError):
+                self._send_json(404, {"error": "not_found"})
+                return
+            self._send(200, body, VENDOR_MIME.get(asset.suffix.lower(), "application/octet-stream"))
+            return
+
         # 認證閘門：未登入時頁面導向 /login，API 回 401
         if AUTH_REQUIRED and not self._session:
             if path in PROTECTED_PAGES:
@@ -2340,6 +2376,16 @@ class AdminHandler(BaseHTTPRequestHandler):
             return
         if path == "/thesis" or path == THESIS_HTML_ROUTE or path == "/thesis_dashboard.html":
             self._send_html_file(THESIS_HTML)
+            return
+        if path == "/3d":
+            if COMMAND_CENTER_3D_HTML.exists():
+                self._send_html_file(COMMAND_CENTER_3D_HTML)
+            else:
+                notice = ('<!doctype html><html lang="zh-Hant"><meta charset="utf-8">'
+                          '<title>尚未建置</title><h1>3D 水風險指揮中心尚未建置</h1>'
+                          '<p>請在專案根目錄執行 <code>python src/dashboard/build_3d_command_center.py</code>'
+                          '，完成後重新整理此頁。</p></html>')
+                self._send(503, notice.encode("utf-8"), "text/html; charset=utf-8")
             return
 
         # P1-01：GET 端點亦強制檢查 must_change_password（僅放行主頁與 /api/auth/me）

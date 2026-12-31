@@ -1123,6 +1123,67 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .view-pane { height: 100%; min-height: 0; }
   [hidden] { display: none !important; }
 
+  /* ---------- 3D 臺灣水資源指揮中心（iframe 容器 + 深色工具列） ---------- */
+  #view-3d {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    background: #07111f;
+  }
+  .cc3d-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 8px 14px;
+    background: #0b192c;
+    border-bottom: 1px solid rgba(56, 189, 248, .25);
+    color: #eaf6ff;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .cc3d-toolbar-title { font-weight: 700; letter-spacing: .2px; white-space: nowrap; }
+  .cc3d-toolbar-sub { color: #8fb6cf; font-size: 11.5px; font-weight: 400; }
+  .cc3d-toolbar-spacer { flex: 1 1 auto; }
+  .cc3d-toolbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .cc3d-toolbar .btn-secondary {
+    background: rgba(56, 189, 248, .08);
+    border-color: rgba(56, 189, 248, .35);
+    color: #d9f0ff;
+  }
+  .cc3d-toolbar .btn-secondary:hover {
+    background: rgba(56, 189, 248, .18);
+    border-color: rgba(56, 189, 248, .62);
+    color: #ffffff;
+  }
+  .cc3d-frame {
+    width: 100%;
+    flex: 1 1 auto;
+    min-height: 0;
+    border: 0;
+    background: #07111f;
+    display: block;
+  }
+  .cc3d-offline {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 28px 24px;
+    text-align: center;
+    color: #cfe8f7;
+    background: #07111f;
+    font-size: 13.5px;
+    line-height: 1.8;
+  }
+  @media (max-width: 720px) {
+    .cc3d-toolbar { gap: 6px 8px; padding: 8px 10px; }
+    .cc3d-toolbar-spacer { display: none; }
+    .cc3d-toolbar-actions { width: 100%; }
+  }
+
   .admin-page { height: 100%; overflow-y: auto; padding: 20px 24px 40px; background: var(--bg); }
   .admin-head {
     display: flex;
@@ -1853,6 +1914,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     <nav class="sidebar" id="app-sidebar" aria-label="主導覽側邊欄">
       <div class="sb-group-title">風險監控</div>
       <button type="button" class="sb-item active" data-view="map" aria-current="page"><span class="sb-ico">🗺️</span><span class="sb-label">風險監控地圖</span></button>
+      <button type="button" class="sb-item" data-view="3d"><span class="sb-ico">🧊</span><span class="sb-label">3D 水資源指揮中心</span></button>
       <button type="button" class="sb-item" data-view="news"><span class="sb-ico">📰</span><span class="sb-label">水情與氣象新聞</span></button>
 
       <div id="sb-admin-section" hidden>
@@ -2017,6 +2079,21 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     </aside>
   </div>
       </div><!-- /.view-pane#view-map -->
+
+      <div class="view-pane" id="view-3d" hidden>
+        <div class="cc3d-toolbar">
+          <span class="cc3d-toolbar-title">🧊 3D 臺灣水資源指揮中心</span>
+          <span class="cc3d-toolbar-sub">（離線 Three.js + 物理引擎）</span>
+          <button type="button" class="info-tip" data-tip="以離線 Three.js 與 cannon-es 物理引擎即時呈現 8 座關鍵水庫、3 大科學園區 14 天 5×5 風險燈號與 2021 百年大旱對比。" aria-label="說明">ⓘ</button>
+          <span class="cc3d-toolbar-spacer"></span>
+          <span class="cc3d-toolbar-actions">
+            <button type="button" class="btn-secondary btn-mini" id="btn-reload-3d">🔄 重新載入 3D</button>
+            <a class="btn-secondary btn-mini" id="link-fullscreen-3d" href="/3d" target="_blank" rel="noopener noreferrer" style="text-decoration:none;display:inline-flex;align-items:center;">↗ 全螢幕開啟</a>
+          </span>
+        </div>
+        <iframe id="frame-3d" class="cc3d-frame" data-src="/3d" title="3D 臺灣水資源指揮中心"></iframe>
+        <div id="cc3d-offline-msg" class="cc3d-offline" hidden>離線預覽模式（file://）無法載入本機 /3d 服務，請透過 Docker 網頁服務（https://tw-water-risk.site/ 或 http://127.0.0.1:8780/）開啟。</div>
+      </div>
 
       <div class="view-pane admin-page" id="view-news" hidden>
         <div class="admin-head">
@@ -4714,10 +4791,52 @@ function closeMobileDrawer() {
   const tg = adminById('sidebar-toggle');
   if (tg) tg.setAttribute('aria-expanded', 'false');
 }
+/* ---------- 3D 視圖（iframe）生命週期：延遲載入 / 暫停 / 恢復 ---------- */
+function getFrame3D() { return adminById('frame-3d'); }
+function postToFrame3D(msg) {
+  const frame = getFrame3D();
+  if (!frame || !frame.contentWindow) return;
+  try { frame.contentWindow.postMessage(msg, location.origin); } catch (err) { /* 忽略跨網域訊息錯誤 */ }
+}
+function pause3D() {
+  const frame = getFrame3D();
+  if (!frame || !isHttpOrigin) return;
+  if (!frame.getAttribute('src')) return;
+  postToFrame3D({ type: 'PAUSE_3D' });
+}
+function enter3D() {
+  const frame = getFrame3D();
+  const offline = adminById('cc3d-offline-msg');
+  if (!frame) return;
+  if (!isHttpOrigin) {
+    adminSetHidden(frame, true);
+    if (offline) adminSetHidden(offline, false);
+    return;
+  }
+  if (offline) adminSetHidden(offline, true);
+  adminSetHidden(frame, false);
+  if (!frame.getAttribute('src')) {
+    frame.setAttribute('src', frame.dataset.src || '/3d');
+  } else {
+    postToFrame3D({ type: 'RESUME_3D' });
+  }
+}
+function bind3DControls() {
+  const btn = adminById('btn-reload-3d');
+  if (!btn || btn.dataset.cc3dBound === '1') return;
+  btn.dataset.cc3dBound = '1';
+  btn.addEventListener('click', function () {
+    const frame = getFrame3D();
+    if (!frame) return;
+    frame.src = (frame.dataset.src || '/3d') + '?t=' + Date.now();
+  });
+}
 function switchAdminView(view) {
-  const target = (view === 'admin-models' || view === 'admin-ops' || view === 'admin-db' || view === 'news') ? view : 'map';
+  const target = (view === 'admin-models' || view === 'admin-ops' || view === 'admin-db' || view === 'news' || view === '3d') ? view : 'map';
+  const prev = currentAdminView;
+  if (prev === '3d' && target !== '3d') pause3D();
   currentAdminView = target;
-  ['map', 'admin-models', 'admin-ops', 'admin-db', 'news'].forEach(function (v) {
+  ['map', 'admin-models', 'admin-ops', 'admin-db', 'news', '3d'].forEach(function (v) {
     adminSetHidden(adminById('view-' + v), v !== target);
   });
   adminByAll('.sb-item[data-view]').forEach(function (btn) {
@@ -4732,6 +4851,7 @@ function switchAdminView(view) {
   setTimeout(function () {
     if (typeof map !== 'undefined' && map && typeof map.invalidateSize === 'function') map.invalidateSize();
   }, 200);
+  if (target === '3d') { bind3DControls(); enter3D(); return; }
   if (target === 'news') { loadNewsPage(true); return; }
   if (target === 'admin-db') {
     if (backendOnline) loadDbBrowserTables();
@@ -5484,6 +5604,7 @@ function bindAdminOps() {
 }
 function initBatch3B() {
   bindSidebar();
+  bind3DControls();
   bindAdminModels();
   bindAdminOps();
   bootBackend();
@@ -5531,6 +5652,7 @@ function userById(userId) {
 /* ---------- 視圖切換：包裝既有 switchAdminView，新增 admin-users 與角色攔截 ---------- */
 const _switchAdminViewBase = switchAdminView;
 switchAdminView = function (view) {
+  /* 'news' 與 '3d' 為一般使用者亦可使用的公開視圖，不列入 admin-only 判定 */
   const isAdminView = (view === 'admin-models' || view === 'admin-ops' || view === 'admin-users' || view === 'admin-db');
   if (isHttpOrigin && currentUser && String(currentUser.role || '').toLowerCase() !== 'admin' && isAdminView) {
     return _switchAdminViewBase('map');
@@ -5540,8 +5662,10 @@ switchAdminView = function (view) {
 };
 
 function showAdminUsersView() {
+  const prev = currentAdminView;
+  if (prev === '3d') pause3D();
   currentAdminView = 'admin-users';
-  ['map', 'admin-models', 'admin-ops', 'admin-db', 'news'].forEach(function (v) {
+  ['map', 'admin-models', 'admin-ops', 'admin-db', 'news', '3d'].forEach(function (v) {
     adminSetHidden(adminById('view-' + v), true);
   });
   adminSetHidden(adminById('view-admin-users'), false);
@@ -5619,7 +5743,7 @@ function applyRolePermissions(user) {
     adminByAll('[data-ops-action]').forEach(function (btn) {
       btn.disabled = true; btn.setAttribute('aria-disabled', 'true');
     });
-    if (currentAdminView !== 'map' && currentAdminView !== 'news') switchAdminView('map');
+    if (currentAdminView !== 'map' && currentAdminView !== 'news' && currentAdminView !== '3d') switchAdminView('map');
   }
 }
 

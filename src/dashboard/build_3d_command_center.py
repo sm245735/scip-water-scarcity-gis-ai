@@ -1,0 +1,1168 @@
+﻿"""Build the self-contained Taiwan command center snapshot."""
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+if __package__:
+    from . import db_bridge
+else:
+    import db_bridge
+
+ROOT = Path(__file__).resolve().parents[2]
+GIS = ROOT / "data/gis_phase0"
+OUTPUT = ROOT / "data/dashboard/command_center_3d.html"
+DROUGHT = {
+    12: (7.89, "2021-05-30"), 22: (6.66, "2021-05-25"),
+    23: (2.61, "2021-05-30"), 30: (1.10, "2021-05-24"),
+    39: (3.59, "2021-05-30"), 49: (2.08, "2021-05-24"),
+    56: (34.33, "2021-05-27"), 106: (0.98, "2021-05-29"),
+}
+QUERIES = {
+    "latest": """
+        SELECT DISTINCT ON (reservoir_id) reservoir_id, obs_date,
+               storage_rate_pct AS storage_rate, effective_storage,
+               (to_jsonb(w)->>'effective_capacity')::float8 AS effective_capacity
+        FROM automation.wra_reservoir_official_backfill w
+        WHERE storage_rate_pct BETWEEN 0 AND 100
+        ORDER BY reservoir_id, obs_date DESC, fetched_at DESC""",
+    "minimum": """
+        SELECT DISTINCT ON (reservoir_id) reservoir_id,
+               storage_rate AS min_2021_rate, data_date AS min_2021_date
+        FROM public.reservoir_daily
+        WHERE data_date BETWEEN '2021-04-01' AND '2021-06-30'
+          AND storage_rate BETWEEN 0.01 AND 100
+        ORDER BY reservoir_id, storage_rate, data_date""",
+    "risk": """
+        SELECT DISTINCT ON (park_id) park_id, likelihood_level, impact_level,
+               risk_score, alert_light AS risk_light,
+               prob_scarcity_pct / 100.0 AS prob_lt30, score_date + horizon AS target_date
+        FROM risk.matrix_5x5_daily WHERE horizon = 14
+        ORDER BY park_id, score_date DESC, computed_at DESC""",
+    "usage": """
+        SELECT DISTINCT ON (park_id) park_id, period_month, sum(usage_cmd) AS usage_cmd,
+               sum(reclaimed_cmd) AS reclaimed_cmd,
+               100.0 * sum(reclaimed_cmd) / nullif(sum(usage_cmd), 0) AS reclaimed_pct,
+               min(source_url) AS source_url
+        FROM automation.nstc_park_water_usage WHERE usage_cmd IS NOT NULL
+        GROUP BY park_id, period_month ORDER BY park_id, period_month DESC""",
+}
+
+
+def query_rows(sql):
+    try:
+        rows = db_bridge.query_json(f"SELECT json_agg(t) FROM ({sql}) t", timeout=6)
+        json.dumps(rows, allow_nan=False)
+        return {row.get("park_id", row.get("reservoir_id")): row for row in rows or []}
+    except Exception:
+        # Each source can be absent independently on offline installations.
+        return {}
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def rounded(coords):
+    if isinstance(coords, list):
+        return [rounded(c) for c in coords]
+    return round(coords, 4)
+
+
+def anchor(geometry):
+    # Use the centroid of the largest exterior ring for multi-site parks.
+    def centroid(poly):
+        ring = poly[0]
+        area = sx = sy = 0
+        for (x, y), (u, v) in zip(ring, ring[1:]):
+            cross = x*v - u*y
+            area += cross
+            sx += (x+u)*cross
+            sy += (y+v)*cross
+        return abs(area), sx/(3*area), sy/(3*area)
+
+    _, lon, lat = max(centroid(p) for p in geometry["coordinates"])
+    return round(lon, 5), round(lat, 5)
+
+
+def payload():
+    db = {name: query_rows(sql) for name, sql in QUERIES.items()}
+    counties = read_json(GIS / "taiwan_counties.geojson")
+    for feature in counties["features"]:
+        geom = feature["geometry"]
+        geom["coordinates"] = rounded(geom["coordinates"])
+    anchors = {f["properties"]["park_id"]: anchor(f["geometry"])
+               for f in read_json(GIS / "science_parks.geojson")["features"]}
+    parks, reservoirs, edges = [], [], []
+    for park in read_json(ROOT / "config/parks_config.json")["parks"]:
+        pid = park["park_id"]
+        lon, lat = anchors[pid]
+        info = dict(park_id=pid, name={"hsinchu": "竹科", "central": "中科", "southern": "南科"}[pid],
+                    lon=lon, lat=lat)
+        for source, keys in [
+            ("risk", "likelihood_level impact_level risk_score risk_light prob_lt30 target_date"),
+            ("usage", "usage_cmd reclaimed_cmd reclaimed_pct period_month source_url"),
+        ]:
+            info.update({k: db[source].get(pid, {}).get(k) for k in keys.split()})
+        parks.append(info)
+        for r in park["reservoirs"]:
+            rid = r["reservoir_id"]
+            low, date = DROUGHT[rid]
+            edge = dict(park_id=pid, reservoir_id=rid, name=r["name"], role=r["role"])
+            edges.append(edge)
+            item = dict(edge, lon=r["lon"], lat=r["lat"], obs_date=r["latest_date"],
+                        storage_rate=r["latest_storage_pct"], effective_storage=r["latest_effective_storage"],
+                        effective_capacity=r["latest_effective_capacity"], min_2021_rate=low, min_2021_date=date)
+            for source in ("latest", "minimum"):
+                item.update({k: v for k, v in db[source].get(rid, {}).items() if v is not None})
+            reservoirs.append(item)
+    live = all(DROUGHT.keys() <= db[k].keys() for k in ("latest", "minimum")) and all(
+        anchors.keys() <= db[k].keys() for k in ("risk", "usage"))
+    return dict(taiwan_counties=counties, reservoirs=reservoirs, parks=parks, supply_edges=edges,
+                generated_at=datetime.now(timezone(timedelta(hours=8))).isoformat(timespec="seconds"),
+                data_mode="live_db" if live else "fallback")
+
+
+HTML = r'''<!doctype html>
+<html lang="zh-Hant"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D 臺灣水資源指揮中心</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 32 32'%3E%3Cpath fill='%235be5ee' d='M16 1Q-6 30 16 31Q38 30 16 1'/%3E%3C/svg%3E">
+<style>
+:root{
+  --ink:#eafaff; --dim:#9dc7d8; --cyan:#38bdf8; --teal:#5eead4;
+  --glass:rgba(8,22,40,.80); --edge:rgba(56,189,248,.28);
+  --shadow:0 14px 38px rgba(0,0,0,.45);
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0;overflow:hidden;color:var(--ink);overflow:hidden;
+  font:14px/1.6 "Microsoft JhengHei","PingFang TC","Noto Sans TC",system-ui,-apple-system,sans-serif;
+  background:
+    radial-gradient(ellipse 68% 52% at 50% 38%, rgba(23,84,124,.80) 0%, rgba(11,34,56,.92) 45%, rgba(5,14,28,.99) 100%),
+    linear-gradient(180deg,#050e1c 0%,#0b2238 100%);
+}
+canvas{display:block}
+.card{
+  position:fixed;z-index:4;background:var(--glass);
+  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  border:1px solid var(--edge);border-radius:14px;box-shadow:var(--shadow);
+}
+button,select{font:inherit;color:inherit;background:rgba(11,34,56,.85);
+  border:1px solid rgba(56,189,248,.35);border-radius:9px;padding:5px 9px;cursor:pointer;
+  transition:background .15s,color .15s,border-color .15s}
+button:hover{border-color:var(--teal);background:rgba(21,66,92,.9)}
+button[aria-pressed=true]{background:linear-gradient(180deg,#5eead4,#22b8cf);color:#04202b;border-color:#7df0e2;font-weight:700}
+select{max-width:100%}
+
+/* ---------- HUD ---------- */
+#hud{top:14px;left:14px;width:332px;max-width:calc(100vw - 28px);padding:12px 13px 11px}
+#hud.collapsed{padding-bottom:9px}
+.hud-row{display:flex;align-items:flex-start;gap:8px}
+.hud-title{flex:1;min-width:0}
+#hud h1{margin:0;font-size:16.5px;letter-spacing:.4px;
+  background:linear-gradient(92deg,#eafaff,#7dd3fc);-webkit-background-clip:text;background-clip:text;color:transparent}
+.hud-sub{display:flex;align-items:center;gap:6px;margin-top:5px;flex-wrap:wrap}
+.chip{font-size:11.5px;color:#bfe9f7;background:rgba(56,189,248,.12);
+  border:1px solid rgba(56,189,248,.3);border-radius:999px;padding:1px 9px}
+.mini{font-size:11.5px;padding:3px 8px;border-radius:999px}
+.lbl{font-size:10.5px;letter-spacing:2px;color:#7fb2c8;margin:10px 0 4px}
+.row{display:flex;flex-wrap:wrap;gap:5px}
+.row button{font-size:12px;padding:5px 8px}
+#hud.collapsed .hud-body,#hud.collapsed .info{display:none}
+.info{margin-top:9px;font-size:12px;line-height:1.65;color:#cfeaf5;
+  background:rgba(4,18,32,.72);border:1px solid rgba(56,189,248,.2);border-radius:10px;padding:8px 10px}
+.info b{color:#7ee3f5}
+.info .key{margin-top:6px;padding-top:6px;border-top:1px dashed rgba(56,189,248,.25)}
+.summary{margin-top:10px;padding:8px 9px;border-radius:10px;
+  background:rgba(4,18,32,.62);border:1px solid rgba(56,189,248,.2)}
+.sum-head{display:flex;justify-content:space-between;align-items:baseline;font-size:11.5px;color:#a8d4e4}
+.sum-head b{font-size:17px;letter-spacing:.5px}
+.sum-parks{display:flex;gap:7px;flex-wrap:wrap;margin-top:6px}
+.sum-park{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:#dff4fb;
+  border:1px solid var(--c);border-radius:999px;padding:1px 8px;background:rgba(255,255,255,.03)}
+.sum-park i{width:8px;height:8px;border-radius:50%;background:var(--c);
+  box-shadow:0 0 8px var(--c);display:inline-block}
+
+/* ---------- detail card ---------- */
+#detail-card{right:14px;bottom:14px;width:290px;padding:11px 12px 12px}
+#detail-card.collapsed .dc-body,#detail-card.collapsed .rain-btn{display:none}
+.dc-head{display:flex;gap:6px;align-items:center}
+.dc-head select{flex:1;min-width:0;font-size:12.5px}
+.dc-body{margin-top:9px;font-size:12.5px;line-height:1.6}
+.dc-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.dc-name{font-size:15px;font-weight:700;letter-spacing:.5px}
+.pill{font-size:11.5px;border-radius:999px;padding:1px 9px;color:#03131c;font-weight:700;
+  background:var(--c);box-shadow:0 0 14px color-mix(in srgb,var(--c) 55%,transparent)}
+.tag{display:inline-block;margin:7px 0 8px;font-size:11px;border-radius:6px;padding:2px 8px;letter-spacing:.5px}
+.tag.live{background:rgba(56,189,248,.16);color:#8fe0ff;border:1px solid rgba(56,189,248,.4)}
+.tag.sim{background:rgba(251,146,60,.16);color:#fdba74;border:1px solid rgba(251,146,60,.45)}
+.kv{display:flex;justify-content:space-between;gap:10px;padding:3px 0;border-bottom:1px dashed rgba(120,190,215,.16)}
+.kv span{color:#8fbfd2;white-space:nowrap}
+.kv b{font-weight:600;text-align:right;color:#e6f7ff}
+.hero{font-size:38px;line-height:1.05;font-weight:800;letter-spacing:-1px;margin:4px 0 2px}
+.hero small{font-size:17px;font-weight:600;margin-left:2px;opacity:.8}
+.bar{position:relative;height:10px;border-radius:999px;background:rgba(255,255,255,.08);
+  overflow:visible;margin:8px 0 4px;border:1px solid rgba(120,190,215,.22)}
+.bar i{position:absolute;left:0;top:0;bottom:0;border-radius:999px;box-shadow:0 0 12px currentColor}
+.bar .mark{position:absolute;top:-5px;width:2px;height:20px;background:#facc15;box-shadow:0 0 8px #facc15}
+.barlab{display:flex;justify-content:space-between;font-size:10.5px;color:#9dc7d8}
+.dc-sub{margin:9px 0 5px;font-size:11px;letter-spacing:1px;color:#7fb2c8}
+.chips{display:flex;flex-wrap:wrap;gap:5px}
+.chips button{font-size:11.5px;padding:3px 8px;border-radius:999px}
+.rain-btn{width:100%;margin-top:10px;font-size:12.5px;padding:7px;border-radius:10px;
+  background:linear-gradient(180deg,rgba(56,189,248,.28),rgba(56,189,248,.12));
+  border:1px solid rgba(94,234,212,.45)}
+.note{font-size:11px;color:#8fbfd2;margin-top:8px;line-height:1.55}
+
+/* ---------- legend ---------- */
+#legend{left:14px;bottom:14px;padding:9px 11px;font-size:11.5px;max-width:340px}
+.lg-row{display:flex;align-items:center;gap:7px;margin:2px 0}
+.lg-t{color:#8fbfd2;white-space:nowrap;letter-spacing:.5px}
+.lg-scale{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.lg-i{display:inline-flex;align-items:center;gap:3px;color:#cfe9f4}
+.lg-i b{width:9px;height:9px;border-radius:2px;background:var(--c);display:inline-block;
+  box-shadow:0 0 7px var(--c)}
+.lg-hint{margin-top:6px;padding-top:5px;border-top:1px dashed rgba(120,190,215,.2);color:#9dc7d8;font-size:11px}
+
+/* ---------- 3D labels ---------- */
+#labels{position:fixed;inset:0;z-index:3;pointer-events:none;overflow:hidden}
+.site-label{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;
+  font-size:11.5px;letter-spacing:.3px;color:#eafaff;padding:1px 8px;border-radius:999px;
+  background:rgba(4,17,31,.78);border:1px solid rgba(56,189,248,.45);
+  box-shadow:0 2px 10px rgba(0,0,0,.5)}
+.site-label b{font-weight:700}
+.park-badge{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;
+  font-size:11.5px;font-weight:700;color:#03131c;padding:2px 9px;border-radius:999px;
+  background:var(--c);box-shadow:0 0 14px var(--c),0 3px 10px rgba(0,0,0,.5)}
+#toast{position:fixed;left:50%;bottom:74px;transform:translateX(-50%);z-index:9;
+  font-size:12.5px;padding:7px 16px;border-radius:999px;opacity:0;transition:opacity .25s;
+  background:rgba(6,24,42,.92);border:1px solid rgba(94,234,212,.5);color:#d9fff6}
+.lil-gui.root{position:fixed !important;top:14px !important;right:14px !important;z-index:6 !important;
+  --background-color:rgba(8,22,40,.88);--widget-color:rgba(24,60,88,.9);--title-background-color:rgba(12,38,62,.95);
+  --text-color:#dff3fb;--number-color:#7ee3f5;--font-size:12px}
+.lil-gui.root > .title{letter-spacing:1px}
+
+@media (max-width:768px){
+  body{font-size:13px}
+  #hud{left:8px;right:8px;top:8px;width:auto;max-width:none;padding:9px 10px;
+    max-height:calc(100vh - 190px);overflow:auto}
+  #hud h1{font-size:14.5px}
+  #hud.collapsed{right:auto;padding:4px}
+  #hud.collapsed .hud-title{display:none}
+  #hud-toggle{padding:9px 13px;font-size:13px;white-space:nowrap}
+  #detail-card{left:8px;right:8px;bottom:8px;top:auto;width:auto;max-height:44vh;overflow:auto;padding:9px 10px}
+  #legend{display:none}
+  .lil-gui.root{display:none !important}
+  .row button{font-size:11.5px;padding:4px 7px}
+}
+</style>
+<script type="importmap">
+{"imports":{
+ "three": "/3d-libs/three/three.module.js",
+ "three/addons/": "/3d-libs/three/jsm/",
+ "cannon-es": "/3d-libs/cannon-es/cannon-es.js",
+ "lil-gui": "/3d-libs/lil-gui/lil-gui.esm.min.js"
+}}
+</script></head><body>
+
+<header id="hud" class="card">
+  <div class="hud-row">
+    <div class="hud-title">
+      <h1>3D 臺灣水資源指揮中心</h1>
+      <div class="hud-sub">
+        <span id="stamp" class="chip">載入中…</span>
+        <button id="info-btn" class="mini" aria-expanded="false" aria-label="白話說明">ⓘ 白話說明</button>
+      </div>
+    </div>
+    <button id="hud-toggle" class="mini" aria-expanded="true">🎛️ 收合選單</button>
+  </div>
+  <div id="info-box" class="info" hidden>
+    <b>白話說明：</b>
+    <b>水柱</b>＝水庫的蓄水率，越高代表水越充足；顏色由藍→綠→黃→橘→紅代表愈來愈缺水。<br>
+    <b>園區光柱與光環</b>＝水利署 5×5 風險燈號（藍燈最安全、紅燈最危急），分數 0–25 分。<br>
+    <b>「2021 百年大旱」</b>是用水庫 2021 年 5 月的歷史最低蓄水率重播，僅為模擬對照，不是即時資料。
+    <div class="key">
+      <b>圖例：</b>蓄水率 <span style="color:#60a5fa">≥70%</span> /
+      <span style="color:#4ade80">50–70%</span> /
+      <span style="color:#facc15">30–50%</span> /
+      <span style="color:#fb923c">15–30%</span> /
+      <span style="color:#f87171">&lt;15%</span>　｜　園區燈號 藍 1–4 / 綠 5–9 / 黃 10–14 / 橘 15–19 / 紅 20–25
+    </div>
+  </div>
+  <div class="hud-body">
+    <div class="lbl">情境切換</div>
+    <div class="row" id="modes"></div>
+    <div class="lbl">視角聚焦</div>
+    <div class="row" id="focus"></div>
+    <div class="summary" id="summary"></div>
+  </div>
+</header>
+
+<aside id="detail-card" class="card">
+  <div class="dc-head">
+    <select id="sites" aria-label="選擇水庫或園區"></select>
+    <button id="dc-toggle" class="mini">收合</button>
+  </div>
+  <div class="dc-body" id="detail" aria-live="polite">正在載入地圖…</div>
+  <button id="rain-btn" class="rain-btn">💧 觸發降雨物理波紋</button>
+</aside>
+
+<div id="legend" class="card">
+  <div class="lg-row"><span class="lg-t">水庫蓄水率</span>
+    <span class="lg-scale">
+      <span class="lg-i"><b style="--c:#2563eb"></b>≥70%</span>
+      <span class="lg-i"><b style="--c:#16a34a"></b>50–70</span>
+      <span class="lg-i"><b style="--c:#eab308"></b>30–50</span>
+      <span class="lg-i"><b style="--c:#ea580c"></b>15–30</span>
+      <span class="lg-i"><b style="--c:#dc2626"></b>&lt;15%</span>
+    </span>
+  </div>
+  <div class="lg-row"><span class="lg-t">園區風險燈</span>
+    <span class="lg-scale">
+      <span class="lg-i"><b style="--c:#1d5b9b"></b>藍 1–4</span>
+      <span class="lg-i"><b style="--c:#15803d"></b>綠 5–9</span>
+      <span class="lg-i"><b style="--c:#eab308"></b>黃 10–14</span>
+      <span class="lg-i"><b style="--c:#ea580c"></b>橘 15–19</span>
+      <span class="lg-i"><b style="--c:#dc2626"></b>紅 20–25</span>
+    </span>
+  </div>
+  <div class="lg-hint">左鍵拖曳旋轉・滾輪縮放・點選水庫或園區查看明細</div>
+</div>
+
+<div id="labels"></div>
+<div id="toast"></div>
+
+<script id="cc3d-data" type="application/json">__DATA__</script>
+<script type="module">
+import * as T from "three";
+import {OrbitControls} from "three/addons/controls/OrbitControls.js";
+import * as C from "cannon-es";
+import GUI from "lil-gui";
+
+const el=id=>document.getElementById(id);
+const data=JSON.parse(el("cc3d-data").textContent);
+const state=window.__CC3D_STATE__={focusedPark:null,
+  ready:false,data:data,mode:"realtime",paused:false,selected:0,selectedTarget:null,
+  frames:0,physicsTicks:0,reservoirCount:data.reservoirs.length,parkCount:data.parks.length,rates:[]
+};
+
+/* ---------------- constants ---------------- */
+const ORIGIN={lon:120.95,lat:23.65},SX=3.1,SZ=3.3;
+const point=(lon,lat,y=0)=>new T.Vector3((lon-ORIGIN.lon)*SX,y,(ORIGIN.lat-lat)*SZ);
+const at=(r,y)=>point(r.lon,r.lat,y);
+const clamp=T.MathUtils.clamp;
+const fmt=(n,d=1)=>(n==null||Number.isNaN(Number(n)))?"—":Number(n).toLocaleString("zh-TW",{maximumFractionDigits:d});
+const hex=c=>"#"+c.toString(16).padStart(6,"0");
+const lerp=(a,b,t)=>a+(b-a)*t;
+
+const STORAGE_LEVELS=[
+  {min:70,color:0x2563eb,glow:0x38bdf8,label:"充足"},
+  {min:50,color:0x16a34a,glow:0x4ade80,label:"正常"},
+  {min:30,color:0xeab308,glow:0xfacc15,label:"偏低"},
+  {min:15,color:0xea580c,glow:0xfb923c,label:"警戒"},
+  {min:-1,color:0xdc2626,glow:0xf87171,label:"危急"}
+];
+const storageLevel=p=>STORAGE_LEVELS.find(l=>p>=l.min)||STORAGE_LEVELS[4];
+const RISK_LIGHTS=[
+  {max:4,color:0x1d5b9b,glow:0x38bdf8,label:"藍燈"},
+  {max:9,color:0x15803d,glow:0x4ade80,label:"綠燈"},
+  {max:14,color:0xeab308,glow:0xfacc15,label:"黃燈"},
+  {max:19,color:0xea580c,glow:0xfb923c,label:"橘燈"},
+  {max:25,color:0xdc2626,glow:0xf87171,label:"紅燈"}
+];
+const riskLight=s=>RISK_LIGHTS.find(l=>s<=l.max)||RISK_LIGHTS[4];
+const SHORT={22:"寶山",23:"寶二",49:"永和山",106:"鯉魚潭",30:"德基",39:"曾文",56:"烏山頭",12:"南化"};
+const OFFSETS={22:[32,-38],23:[58,22],49:[-65,34],106:[-48,0],30:[42,2],39:[46,-18],56:[-48,-2],12:[46,22]};
+const ELEV={"南投縣":0.42,"臺中市":0.42,"花蓮縣":0.42,"新北市":0.42,"臺北市":0.40,"桃園市":0.40,
+  "宜蘭縣":0.40,"苗栗縣":0.38,"新竹縣":0.38,"嘉義縣":0.38,"屏東縣":0.36,"彰化縣":0.32,
+  "雲林縣":0.30,"嘉義市":0.30,"新竹市":0.30,"臺東縣":0.30,"高雄市":0.28,"臺南市":0.26,
+  "基隆市":0.26,"澎湖縣":0.24,"金門縣":0.24,"連江縣":0.24};
+const OUTLY={"金門縣":1,"連江縣":1};
+
+const modes={
+  realtime:{title:"📡 即時實測",label:"最新觀測",delta:0},
+  drought_2021:{title:"🔥 2021 百年大旱",label:"2021 乾旱情境",delta:null},
+  rain_boost:{title:"🌧️ 豪雨補水 (+25pp)",label:"豪雨補水情境",delta:25},
+  dry_shock:{title:"🏜️ 連旱衝擊 (-35pp)",label:"連旱衝擊情境",delta:-35}
+};
+
+/* ---------------- renderer / scene ---------------- */
+const scene=new T.Scene();
+scene.fog=new T.FogExp2(0x07111f,0.022);
+const camera=new T.PerspectiveCamera(39,1,0.05,220);
+const renderer=new T.WebGLRenderer({antialias:true,alpha:true,powerPreference:"high-performance"});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+renderer.shadowMap.enabled=true;
+renderer.shadowMap.type=T.PCFSoftShadowMap;
+if("outputColorSpace" in renderer && T.SRGBColorSpace) renderer.outputColorSpace=T.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const controls=new OrbitControls(camera,renderer.domElement);
+controls.enableDamping=true;
+controls.dampingFactor=0.07;
+controls.maxPolarAngle=1.46;
+controls.minDistance=1.2;
+controls.maxDistance=52;
+controls.autoRotate=true;
+controls.autoRotateSpeed=0.45;
+
+const keyLight=new T.DirectionalLight(0xffe3bf,2.5);
+keyLight.position.set(6,11,5);
+keyLight.castShadow=true;
+keyLight.shadow.mapSize.set(2048,2048);
+keyLight.shadow.camera.left=-14;
+keyLight.shadow.camera.right=14;
+keyLight.shadow.camera.top=14;
+keyLight.shadow.camera.bottom=-14;
+keyLight.shadow.camera.near=1;
+keyLight.shadow.camera.far=46;
+keyLight.shadow.bias=-0.0006;
+scene.add(keyLight);
+scene.add(new T.HemisphereLight(0xbfe9ff,0x062033,1.15));
+const rimLight=new T.PointLight(0x38bdf8,26,30,2);
+rimLight.position.set(0.9,2.6,-4.8);
+scene.add(rimLight);
+const fillLight=new T.PointLight(0x5eead4,9,20,2);
+fillLight.position.set(-4.8,1.8,3.4);
+scene.add(fillLight);
+
+/* ---------------- ocean grid, halo, radar rings ---------------- */
+const oceanGrid=new T.GridHelper(90,90,0x14496b,0x0a2b45);
+oceanGrid.position.y=-0.035;
+oceanGrid.material.transparent=true;
+oceanGrid.material.opacity=0.45;
+scene.add(oceanGrid);
+
+function radialTexture(inner,middle,outer){
+  const c=document.createElement("canvas");c.width=c.height=256;
+  const x=c.getContext("2d");
+  const g=x.createRadialGradient(128,128,6,128,128,128);
+  g.addColorStop(0,inner);g.addColorStop(0.42,middle);g.addColorStop(1,outer);
+  x.fillStyle=g;x.fillRect(0,0,256,256);
+  const t=new T.CanvasTexture(c);
+  if(T.SRGBColorSpace) t.colorSpace=T.SRGBColorSpace;
+  return t;
+}
+const halo=new T.Mesh(new T.CircleGeometry(17,64),new T.MeshBasicMaterial({
+  map:radialTexture("rgba(86,190,255,0.42)","rgba(24,110,170,0.14)","rgba(5,14,28,0)"),
+  transparent:true,opacity:0.9,depthWrite:false,blending:T.AdditiveBlending}));
+halo.rotation.x=-Math.PI/2;
+halo.position.set(-0.4,-0.02,0.4);
+scene.add(halo);
+
+const radar=new T.Group();
+for(let i=0;i<6;i++){
+  const ring=new T.Mesh(new T.RingGeometry(1.2+i*1.3,1.27+i*1.3,96),new T.MeshBasicMaterial({
+    color:0x38bdf8,transparent:true,opacity:0.16,side:T.DoubleSide,depthWrite:false,blending:T.AdditiveBlending}));
+  ring.rotation.x=-Math.PI/2;
+  ring.position.y=0.015;
+  radar.add(ring);
+}
+radar.position.set(-0.4,0,0.4);
+scene.add(radar);
+
+/* ---------------- counties ---------------- */
+const countyMeshes=[];
+const coastLines=new T.Group();
+scene.add(coastLines);
+data.taiwan_counties.features.forEach(feature=>{
+  const g=feature.geometry;
+  const pr=feature.properties||{};
+  const cname=String(pr.county||pr.name||pr.COUNTY||"");
+  const depth=ELEV[cname]??0.26;
+  const far=OUTLY[cname]?1:0;
+  const shapes=[];
+  for(const poly of (g.type==="Polygon"?[g.coordinates]:g.coordinates)){
+    const outer=poly[0],holes=poly.slice(1);
+    const ring=coords=>coords.map(pt=>{const v=point(pt[0],pt[1]);return new T.Vector2(v.x,-v.z);});
+    const shape=new T.Shape(ring(outer));
+    shape.holes=holes.map(h=>new T.Path(ring(h)));
+    shapes.push(shape);
+  }
+  const geo=new T.ExtrudeGeometry(shapes,{depth:depth,bevelEnabled:true,bevelThickness:0.028,
+    bevelSize:0.022,bevelSegments:2,curveSegments:1});
+  geo.rotateX(-Math.PI/2);
+  geo.computeBoundingBox();
+  geo.translate(0,-geo.boundingBox.min.y,0);
+  geo.computeVertexNormals();
+  const fill=[0x1b6682,0x1f7694,0x256f8a][countyMeshes.length%3];
+  const mat=new T.MeshStandardMaterial({color:far?0x0d2b3e:fill,roughness:0.84,metalness:0.06,
+    transparent:!!far,opacity:far?0.24:1,emissive:0x0a2538,emissiveIntensity:0.75});
+  const mesh=new T.Mesh(geo,mat);
+  mesh.castShadow=true;
+  mesh.receiveShadow=true;
+  mesh.userData.county=cname;
+  scene.add(mesh);
+  countyMeshes.push(mesh);
+  const addLine=(ring,y,color,opacity)=>{
+    const pts=ring.map(pt=>{const v=point(pt[0],pt[1]);return new T.Vector3(v.x,y,v.z);});
+    const line=new T.Line(new T.BufferGeometry().setFromPoints(pts),
+      new T.LineBasicMaterial({color:color,transparent:true,opacity:opacity}));
+    coastLines.add(line);
+  };
+  for(const poly of (g.type==="Polygon"?[g.coordinates]:g.coordinates)){
+    addLine(poly[0],0.045,0x38bdf8,far?0.24:0.45);
+    addLine(poly[0],depth+0.035,0x67e8f9,far?0.24:0.78);
+  }
+});
+
+/* ---------------- reservoirs ---------------- */
+const world=new C.World();
+world.gravity.set(0,-9.82,0);
+const levels=data.reservoirs.map(()=>{
+  const b=new C.Body({mass:1,linearDamping:0.99});
+  world.addBody(b);
+  return b;
+});
+const SHELL_H=1.16;
+const reservoirs=data.reservoirs.map((r,idx)=>{
+  const group=new T.Group();
+  group.position.copy(at(r,0));
+  const shell=new T.Mesh(new T.CylinderGeometry(0.17,0.195,SHELL_H,32,1,true),
+    new T.MeshPhysicalMaterial({color:0x9adcff,transparent:true,opacity:0.17,roughness:0.07,
+      metalness:0.0,clearcoat:0.9,clearcoatRoughness:0.15,side:T.DoubleSide,depthWrite:false}));
+  shell.position.y=SHELL_H/2;
+  group.add(shell);
+  const cap=new T.Mesh(new T.TorusGeometry(0.182,0.016,10,40),
+    new T.MeshStandardMaterial({color:0x38bdf8,emissive:0x38bdf8,emissiveIntensity:1.4,roughness:0.3}));
+  cap.rotation.x=Math.PI/2;
+  cap.position.y=SHELL_H;
+  group.add(cap);
+  const base=new T.Mesh(new T.CylinderGeometry(0.215,0.235,0.05,32),
+    new T.MeshStandardMaterial({color:0x0c2c42,roughness:0.5,metalness:0.3,emissive:0x061523}));
+  base.position.y=0.025;
+  group.add(base);
+  const liquid=new T.Mesh(new T.CylinderGeometry(0.145,0.145,1,28),
+    new T.MeshStandardMaterial({color:0x2563eb,emissive:0x38bdf8,emissiveIntensity:1.1,
+      roughness:0.22,metalness:0.25,transparent:true,opacity:0.93}));
+  liquid.position.y=0.05;
+  liquid.scale.y=0.02;
+  group.add(liquid);
+  const ripple=new T.Mesh(new T.RingGeometry(0.23,0.33,48),new T.MeshBasicMaterial({
+    color:0x38bdf8,transparent:true,opacity:0,side:T.DoubleSide,depthWrite:false,blending:T.AdditiveBlending}));
+  ripple.rotation.x=-Math.PI/2;
+  ripple.position.y=0.06;
+  group.add(ripple);
+  group.userData={kind:"reservoir",index:idx,id:r.reservoir_id,name:r.name};
+  scene.add(group);
+  return {r:r,group:group,liquid:liquid,ripple:ripple,cap:cap,pulse:0,label:null};
+});
+
+/* ---------------- science park beacons ---------------- */
+const parks=data.parks.map((p,idx)=>{
+  const group=new T.Group();
+  group.position.copy(at(p,0));
+  const pad=new T.Mesh(new T.CylinderGeometry(0.30,0.345,0.07,8),
+    new T.MeshStandardMaterial({color:0x0d2f47,roughness:0.55,metalness:0.35,emissive:0x08202f}));
+  pad.position.y=0.035;
+  pad.rotation.y=Math.PI/8;
+  group.add(pad);
+  const pillarMat=new T.MeshStandardMaterial({color:0x1d5b9b,emissive:0x38bdf8,emissiveIntensity:1.4,
+    transparent:true,opacity:0.58,roughness:0.3,metalness:0.15});
+  const pillar=new T.Mesh(new T.CylinderGeometry(0.075,0.1,1.35,20),pillarMat);
+  pillar.position.y=0.72;
+  group.add(pillar);
+  const rings=[];
+  for(let i=0;i<3;i++){
+    const ring=new T.Mesh(new T.RingGeometry(0.32,0.385,56),new T.MeshBasicMaterial({
+      color:0x38bdf8,transparent:true,opacity:0.45,side:T.DoubleSide,depthWrite:false,blending:T.AdditiveBlending}));
+    ring.rotation.x=-Math.PI/2;
+    ring.position.y=0.065;
+    group.add(ring);
+    rings.push(ring);
+  }
+  const crystalMat=new T.MeshStandardMaterial({color:0x38bdf8,emissive:0x38bdf8,emissiveIntensity:1.8,
+    roughness:0.12,metalness:0.7});
+  const crystal=new T.Mesh(new T.OctahedronGeometry(0.17,0),crystalMat);
+  crystal.position.y=1.58;
+  group.add(crystal);
+  const halo=new T.PointLight(0x38bdf8,7,7,2);
+  halo.position.y=1.25;
+  group.add(halo);
+  group.userData={kind:"park",index:idx,id:p.park_id,name:p.name};
+  scene.add(group);
+  return {p:p,group:group,pillar:pillar,crystal:crystal,rings:rings,halo:halo,label:null};
+});
+
+/* ---------------- supply arcs + flowing orbs ---------------- */
+const arcs=new T.Group();
+scene.add(arcs);
+const flows=[];
+for(const edge of data.supply_edges){
+  const res=data.reservoirs.find(r=>r.reservoir_id===edge.reservoir_id);
+  const park=data.parks.find(p=>p.park_id===edge.park_id);
+  if(!res||!park) continue;
+  const start=at(res,0.3), end=at(park,0.25);
+  const mid=start.clone().lerp(end,0.5);
+  mid.y=0.95+start.distanceTo(end)*0.15;
+  const curve=new T.QuadraticBezierCurve3(start,mid,end);
+  const tube=new T.Mesh(new T.TubeGeometry(curve,44,0.013,8,false),new T.MeshBasicMaterial({
+    color:0x70e3ff,transparent:true,opacity:0.72,blending:T.AdditiveBlending,depthWrite:false}));
+  arcs.add(tube);
+  const orbs=[];
+  for(let i=0;i<3;i++){
+    const orb=new T.Mesh(new T.SphereGeometry(0.048,14,10),new T.MeshBasicMaterial({
+      color:0x9df3ff,transparent:true,opacity:0.95,blending:T.AdditiveBlending,depthWrite:false}));
+    arcs.add(orb);
+    orbs.push({mesh:orb,offset:i/3});
+  }
+  flows.push({curve,orbs,tube,parkId:edge.park_id});
+}
+
+/* ---------------- raindrop physics pool ---------------- */
+const dropGeo=new T.CylinderGeometry(0.02,0.008,0.65,8);
+const dropMat=new T.MeshStandardMaterial({color:0x7dd3fc,emissive:0x7dd3fc,emissiveIntensity:1.8,
+  transparent:true,opacity:0.88,roughness:0.08});
+const drops=[];
+for(let i=0;i<45;i++){
+  const body=new C.Body({mass:0.02,shape:new C.Sphere(0.036),linearDamping:0.01});
+  world.addBody(body);
+  const mesh=new T.Mesh(dropGeo,dropMat);
+
+  mesh.visible=false;
+  scene.add(mesh);
+  drops.push({body:body,mesh:mesh,active:false});
+}
+const ripplePool=[];
+for(let i=0;i<30;i++){
+  const m=new T.Mesh(new T.RingGeometry(0.05,0.13,32),new T.MeshBasicMaterial({
+    color:0x7dd3fc,transparent:true,opacity:0,side:T.DoubleSide,depthWrite:false,blending:T.AdditiveBlending}));
+  m.rotation.x=-Math.PI/2;
+  m.visible=false;
+  scene.add(m);
+  ripplePool.push({mesh:m,life:0});
+}
+function spawnRipple(x,z,color){
+  const slot=ripplePool.find(r=>!r.mesh.visible)||ripplePool[0];
+  slot.mesh.visible=true;
+  slot.mesh.position.set(x,0.09,z);
+  slot.mesh.material.color.set(color);
+  slot.mesh.material.opacity=0.85;
+  slot.mesh.scale.setScalar(0.35);
+  slot.life=1;
+}
+function startDrop(d){
+  d.active=true;
+  d.body.position.set((Math.random()-0.5)*5.4,1.7+Math.random()*3.4,(Math.random()-0.5)*10.8);
+  d.body.velocity.set((Math.random()-0.5)*0.8,-7-Math.random()*6,(Math.random()-0.5)*0.8);
+  d.mesh.visible=true;
+}
+function burstRain(){
+  drops.forEach(startDrop);
+  for(const o of reservoirs) o.pulse=1;
+  showToast("已觸發降雨物理波紋 · 45 顆雨滴落下");
+}
+function showToast(text){
+  const t=el("toast");
+  t.textContent=text;
+  t.style.opacity="1";
+  clearTimeout(showToast.timer);
+  showToast.timer=setTimeout(()=>{t.style.opacity="0";},2400);
+}
+
+/* ---------------- HTML overlays ---------------- */
+const labelHost=el("labels");
+function makeOverlay(cls){
+  const d=document.createElement("div");
+  d.className=cls;
+  labelHost.appendChild(d);
+  return d;
+}
+for(const o of reservoirs){
+  const d=makeOverlay("site-label");
+  o.label=d;
+  const off=OFFSETS[o.r.reservoir_id]||[0,-24];
+  o.offset=off;
+  o.anchor=o.group.position.clone().setY(SHELL_H+0.12);
+}
+for(const o of parks){
+  const d=makeOverlay("park-badge");
+  o.label=d;
+  o.offset=[-86,-46];
+  o.anchor=o.group.position.clone().setY(1.05);
+}
+const sites=[...data.parks,...data.reservoirs];
+sites.forEach((s,i)=>{
+  const label=(s.reservoir_id?"水庫・":"園區・")+s.name;
+  el("sites").add(new Option(label,i));
+});
+
+/* ---------------- selection & detail card ---------------- */
+function reservoirIndex(r){return data.reservoirs.indexOf(r);}
+function scenarioScore(park){
+  const live=park.risk_score==null?null:Number(park.risk_score);
+  if(state.mode==="realtime") return live==null?0:live;
+  if(state.mode==="rain_boost") return Math.max(1,Math.round((live==null?12:live)*0.45));
+  if(state.mode==="dry_shock") return Math.min(25,Math.round((live==null?12:live)+9));
+  return droughtRule(park).score;
+}
+function supplyFor(park){
+  return data.reservoirs.filter(r=>data.supply_edges.some(e=>
+    e.park_id===park.park_id&&e.reservoir_id===r.reservoir_id));
+}
+function droughtRule(park){
+  const worst=supplyFor(park).filter(r=>r.min_2021_rate!=null)
+    .sort((a,b)=>a.min_2021_rate-b.min_2021_rate)[0];
+  const rate=worst?.min_2021_rate??100;
+  const [limit,score]=[[3,24],[8,21],[15,17],[30,13],[Infinity,9]].find(([limit])=>rate<limit);
+  return {worst,score,threshold:limit===Infinity?"≥30%":"&lt;"+limit+"%"};
+}
+function simulationDetail(park,score,light){
+  const live=park.risk_score;
+  let basis,rule;
+  if(state.mode==="drought_2021"){
+    const {worst,threshold}=droughtRule(park);
+    basis="2021/4–6 各水庫最低蓄水率組合情境（非同一天實測）";
+    if(worst) basis+="<br>"+worst.name+" "+worst.min_2021_rate+"%（"+(worst.min_2021_date??"—")+"）";
+    rule=worst?"轄下最乾水庫 "+threshold:"無最低蓄水率資料，採預設分數";
+  }else{
+    const rain=state.mode==="rain_boost";
+    basis="各水庫蓄水率"+(rain?"增加 25":"減少 35")+" 個百分點（限 0–100%）";
+    rule=(live==null?"預設 12 分":"即時分數")+(rain?" × 0.45，四捨五入，最低 1 分":" + 9，最高 25 分");
+  }
+  const reference=live==null?"即時分數缺資料":
+    riskLight(live).label+" "+live+"/25（可能性 "+fmt(park.likelihood_level,0)+" × 衝擊 "+
+    fmt(park.impact_level,0)+"，14 日枯水機率 "+(park.prob_lt30==null?"—":fmt(park.prob_lt30*100,1)+"%")+"）";
+  return '<div class="dc-sub">模擬依據</div>'+basis+"<p>"+rule+"，觸發"+light.label+"模擬警示 "+score+"/25</p>"+
+    '<div class="info" style="color:#9cb6c8">即時模型基準（非模擬）<br>目標日 '+(park.target_date??"—")+"："+reference+"</div>";
+}
+function select(i){
+  state.selected=i;
+  el("sites").selectedIndex=i;
+  const s=sites[i];
+  if(!s) return;
+  const box=el("detail");
+  if(!s.reservoir_id){
+    state.selectedTarget={kind:"park",id:s.park_id,name:s.name};
+    const score=scenarioScore(s);
+    const lt=riskLight(score);
+    const simulated=state.mode!=="realtime";
+    const served=data.supply_edges.filter(e=>e.park_id===s.park_id);
+    const chips=served.map(e=>{
+      const r=data.reservoirs.find(x=>x.reservoir_id===e.reservoir_id);
+      if(!r) return "";
+      const idx=reservoirIndex(r);
+      const lv=storageLevel(state.rates[idx]??r.storage_rate??0);
+      const mini=SHORT[r.reservoir_id]||r.name;
+      return "<button data-idx=\""+(data.parks.length+idx)+"\" style=\"border-color:"+hex(lv.color)+
+        ";color:"+hex(lv.glow)+"\">"+mini+" "+fmt(state.rates[idx]??r.storage_rate,1)+"%</button>";
+    }).join("");
+    box.innerHTML=
+      "<div class=\"dc-row\"><span class=\"dc-name\">"+s.name+"</span>"+
+      "<span class=\"pill\" style=\"--c:"+hex(lt.color)+"\">"+lt.label+" "+score+"/25</span></div>"+
+      "<span class=\"tag "+(simulated?"sim":"live")+"\">"+(simulated?"情境模擬警示":"即時實測 14 日 5×5")+"</span>"+
+      (simulated?simulationDetail(s,score,lt):"<div class=\"kv\"><span>風險成因</span><b>可能性 "+fmt(s.likelihood_level,0)+" × 衝擊 "+fmt(s.impact_level,0)+"</b></div>"+
+      "<div class=\"kv\"><span>14 日後枯水機率</span><b>"+fmt((s.prob_lt30??0)*100,1)+"%</b></div>"+
+      "<div class=\"kv\"><span>評估目標日</span><b>"+(s.target_date??"—")+"</b></div>")+
+      "<div class=\"kv\"><span>日用水量</span><b>"+fmt(s.usage_cmd,0)+" m³/日</b></div>"+
+      "<div class=\"kv\"><span>再生水</span><b>"+fmt(s.reclaimed_cmd,0)+" m³/日（"+fmt(s.reclaimed_pct,1)+"%）</b></div>"+
+      "<div class=\"kv\"><span>用水月份</span><b>"+(s.period_month?s.period_month.slice(0,7).replace("-","/"):"—")+"</b></div>"+
+      "<div class=\"dc-sub\">供水水庫（點擊跳轉）</div><div class=\"chips\">"+chips+"</div>"+
+      "<p class=\"note\">"+(simulated?"此分數為「"+modes[state.mode].label+"」的模擬結果，僅供情境對照。":
+        "此分數為水利署 14 日 5×5 風險矩陣之即時評估值。")+"</p>";
+    box.querySelectorAll(".chips button").forEach(b=>{
+      b.onclick=()=>{const idx=Number(b.dataset.idx);focusSite(idx);};
+    });
+  }else{
+    state.selectedTarget={kind:"reservoir",id:s.reservoir_id,name:s.name};
+    const idx=reservoirIndex(s);
+    const rate=state.rates[idx]??s.storage_rate??0;
+    const lv=storageLevel(rate);
+    const parkName=(data.parks.find(p=>p.park_id===s.park_id)||{}).name??"—";
+    const min=s.min_2021_rate==null?0:s.min_2021_rate;
+    box.innerHTML=
+      "<div class=\"dc-row\"><span class=\"dc-name\">"+(SHORT[s.reservoir_id]||s.name)+
+      "<small style=\"font-size:11px;color:#8fbfd2\"> "+s.name+"</small></span>"+
+      "<span class=\"pill\" style=\"--c:"+hex(lv.color)+"\">"+lv.label+"</span></div>"+
+      "<div class=\"hero\" style=\"color:"+hex(lv.glow)+"\">"+fmt(rate,1)+"<small>%</small></div>"+
+      "<div class=\"bar\"><i style=\"width:"+clamp(rate,0,100)+"%;background:"+hex(lv.color)+";color:"+hex(lv.glow)+"\"></i>"+
+      "<span class=\"mark\" style=\"left:"+clamp(min,0,100)+"%\" title=\"2021 最低\"></span></div>"+
+      "<div class=\"barlab\"><span>目前情境 "+fmt(rate,1)+"%</span><span>2021 最低 "+fmt(min,1)+"%（"+(s.min_2021_date??"—")+"）</span></div>"+
+      "<div class=\"kv\" style=\"margin-top:6px\"><span>有效蓄水量</span><b>"+fmt(s.effective_storage,0)+" / "+fmt(s.effective_capacity,0)+" 萬 m³</b></div>"+
+      "<div class=\"kv\"><span>觀測日期（水利署 WRA 回補最新）</span><b>"+(s.obs_date??"—")+"</b></div>"+
+      "<div class=\"kv\"><span>供應園區</span><b>"+parkName+"</b></div>"+
+      "<div class=\"kv\"><span>供水角色</span><b>"+(s.role??"—")+"</b></div>"+
+      "<p class=\"note\">黃色標記＝2021 年 5 月大旱時的最低蓄水率，可直接對照本次情境。</p>";
+  }
+}
+
+/* ---------------- scenario modes ---------------- */
+function applyParkVisuals(){
+  for(const o of parks){
+    const score=scenarioScore(o.p);
+    const lt=riskLight(score);
+    o.score=score;
+    o.light=lt;
+    o.pillar.material.color.set(lt.color);
+    o.pillar.material.emissive.set(lt.glow);
+    o.crystal.material.color.set(lt.glow);
+    o.crystal.material.emissive.set(lt.glow);
+    o.halo.color.set(lt.glow);
+    for(const r of o.rings) r.material.color.set(lt.glow);
+    o.label.style.setProperty("--c",hex(lt.glow));
+    o.label.textContent=score+"/25 "+o.p.name;
+  }
+}
+function updateSummary(){
+  const avg=state.rates.length?state.rates.reduce((a,b)=>a+b,0)/state.rates.length:0;
+  const lv=storageLevel(avg);
+  let html="<div class=\"sum-head\"><span>8 座水庫平均蓄水率（"+modes[state.mode].label+"）</span><b style=\"color:"+
+    hex(lv.glow)+"\">"+fmt(avg,1)+"%</b></div><div class=\"sum-parks\">";
+  for(const o of parks){
+    const lt=o.light||riskLight(scenarioScore(o.p));
+    html+="<span class=\"sum-park\" style=\"--c:"+hex(lt.glow)+"\"><i></i>"+o.p.name+" "+
+      (o.score!=null?o.score:scenarioScore(o.p))+"/25</span>";
+  }
+  el("summary").innerHTML=html+"</div>";
+}
+function setMode(mode){
+  if(!Object.hasOwn(modes,mode)) return;
+  state.mode=mode;
+  const tint=mode==="realtime"?0x0a2538:mode==="rain_boost"?0x075075:0x60300c;
+  for(const mesh of countyMeshes) mesh.material.emissive.setHex(tint);
+  const cfg=modes[mode];
+  state.rates=data.reservoirs.map(r=>{
+    if(mode==="drought_2021") return clamp(r.min_2021_rate??r.storage_rate??0,0,100);
+    return clamp((r.storage_rate??0)+(cfg.delta||0),0,100);
+  });
+  levels.forEach((b,i)=>{b.target=0.05+state.rates[i]*0.0095;});
+  reservoirs.forEach((o,i)=>{
+    const lv=storageLevel(state.rates[i]);
+    o.liquid.material.color.set(lv.color);
+    o.liquid.material.emissive.set(lv.glow);
+    o.liquid.material.emissiveIntensity=1.15;
+    o.cap.material.color.set(lv.glow);
+    o.cap.material.emissive.set(lv.glow);
+    o.ripple.material.color.set(mode==="rain_boost"?0x38bdf8:lv.glow);
+    o.pulse=1;
+    const short=SHORT[o.r.reservoir_id]||o.r.name;
+    o.label.innerHTML="<b>"+short+"</b> "+fmt(state.rates[i],1)+"%";
+  });
+  applyParkVisuals();
+  for(const b of el("modes").children) b.setAttribute("aria-pressed",b.dataset.mode===mode);
+  if(gui) gui.controllersRecursive().forEach(c=>{if(c.property==="scenario") c.setValue(mode);});
+  updateSummary();
+  select(state.selected);
+}
+
+/* ---------------- camera focus with exponential lerp ---------------- */
+const camGoal={active:false,pos:new T.Vector3(),target:new T.Vector3()};
+let cameraSite=-1;
+function focusSite(i){
+  cameraSite=i;
+  const s=sites[i];
+  const park=s&&!s.reservoir_id;
+  state.focusedPark=park?s.park_id:null;
+  const served=park?supplyFor(s):[];
+  for(const o of parks) o.dim=park&&o.p!==s;
+  for(const o of reservoirs) o.dim=park&&!served.includes(o.r);
+  let pos,target;
+  if(i<0){
+    target=new T.Vector3(-0.35,0,0.15);
+    pos=isMobile()?new T.Vector3(-0.35,20.5,16.5):new T.Vector3(-0.35,14.5,11.8);
+  }else if(park){
+    const bounds=new T.Box3().setFromPoints([s,...served].map(site=>at(site,0.72)));
+    target=bounds.getCenter(new T.Vector3());
+    if(!isMobile()) target.x+=0.18;
+    const size=bounds.getSize(new T.Vector3());
+    const distance=Math.max(s.park_id==="southern"?6:5, (size.x+0.9)/(0.54*camera.aspect),size.z*2);
+    pos=target.clone().add(new T.Vector3(0.65,4,3.3).setLength(distance));
+  }else{
+    target=at(s,0.2);
+    pos=target.clone().add(new T.Vector3(0.9,2.7,2.5));
+  }
+  camGoal.pos.copy(pos);
+  camGoal.target.copy(target);
+  camGoal.active=true;
+  if(i>=0) select(i);
+}
+renderer.domElement.addEventListener("pointerdown",()=>{camGoal.active=false;});
+renderer.domElement.addEventListener("wheel",()=>{camGoal.active=false;},{passive:true});
+
+/* ---------------- HUD buttons ---------------- */
+function button(group,title,fn){
+  const b=document.createElement("button");
+  b.textContent=title;
+  b.onclick=fn;
+  el(group).appendChild(b);
+  return b;
+}
+for(const key of Object.keys(modes)){
+  const b=button("modes",modes[key].title,()=>setMode(key));
+  b.dataset.mode=key;
+}
+button("focus","🇹🇼 全臺視角",()=>focusSite(-1)).dataset.focus="overview";
+data.parks.forEach((p,i)=>button("focus",p.name,()=>focusSite(i)).dataset.focus=p.park_id);
+el("sites").onchange=e=>focusSite(Number(e.target.selectedIndex));
+
+/* ---------------- raycast picking ---------------- */
+const pickables=[];
+for(const o of reservoirs) pickables.push(o.group);
+for(const o of parks) pickables.push(o.group);
+renderer.domElement.addEventListener("click",e=>{
+  const rect=renderer.domElement.getBoundingClientRect();
+  const mouse=new T.Vector2(((e.clientX-rect.left)/rect.width)*2-1,-((e.clientY-rect.top)/rect.height)*2+1);
+  const ray=new T.Raycaster();
+  ray.setFromCamera(mouse,camera);
+  const hits=ray.intersectObjects(pickables,true);
+  if(!hits.length) return;
+  let obj=hits[0].object;
+  while(obj&&!obj.userData.kind) obj=obj.parent;
+  if(!obj) return;
+  select(obj.userData.kind==="park"?obj.userData.index:data.parks.length+obj.userData.index);
+});
+
+/* ---------------- lil-gui ---------------- */
+const opts={scenario:"realtime",autoRotate:true,autoSpeed:0.45,flowSpeed:1,labels:true,arcs:true,terrain:1,rain:()=>burstRain()};
+const gui=new GUI({title:"3D 進階控制"});
+function syncGuiVisibility(){
+  if(window.innerWidth<=768){
+    gui.hide();
+    gui.domElement.style.setProperty("display","none","important");
+  }else{
+    gui.show();
+    gui.domElement.style.removeProperty("display");
+  }
+}
+syncGuiVisibility();
+gui.add(opts,"scenario",Object.keys(modes)).name("情境切換").onChange(v=>setMode(v));
+gui.add(opts,"autoRotate").name("自動旋轉").onChange(v=>{controls.autoRotate=v;});
+gui.add(opts,"autoSpeed").name("旋轉速度").min(0.1).max(2).step(0.05).onChange(v=>{controls.autoRotateSpeed=v;});
+gui.add(opts,"flowSpeed").name("輸送流速").min(0.1).max(3).step(0.05);
+gui.add(opts,"labels").name("顯示標籤").onChange(v=>{labelHost.style.display=v?"block":"none";});
+gui.add(opts,"arcs").name("供水連線").onChange(v=>{arcs.visible=v;});
+gui.add(opts,"terrain").name("地形高度").min(0.4).max(1.8).step(0.05).onChange(v=>{
+  for(const m of countyMeshes) m.scale.y=v;
+});
+gui.add(opts,"rain").name("觸發降雨物理");
+gui.close();
+
+/* ---------------- HUD toggles ---------------- */
+const hud=el("hud");
+function isMobile(){return window.innerWidth<=768;}
+let mobile=isMobile();
+hud.dataset.open=mobile?"0":"1";
+function syncHud(){
+  const open=hud.dataset.open==="1";
+  hud.classList.toggle("collapsed",!open);
+  el("hud-toggle").textContent=open?"🎛️ 收合選單":"🎛️ 控制選單";
+  el("hud-toggle").setAttribute("aria-expanded",open?"true":"false");
+}
+syncHud();
+el("hud-toggle").onclick=()=>{hud.dataset.open=hud.dataset.open==="1"?"0":"1";syncHud();};
+el("info-btn").onclick=()=>{
+  const box=el("info-box");
+  const open=box.hasAttribute("hidden");
+  if(open) box.removeAttribute("hidden"); else box.setAttribute("hidden","");
+  el("info-btn").setAttribute("aria-expanded",open?"true":"false");
+};
+const card=el("detail-card");
+let cardOpen=!isMobile();
+function syncCard(){
+  card.classList.toggle("collapsed",!cardOpen);
+  el("dc-toggle").textContent=cardOpen?"收合":"展開詳情";
+}
+cardOpen=!isMobile();
+syncCard();
+el("dc-toggle").onclick=()=>{cardOpen=!cardOpen;syncCard();};
+el("rain-btn").onclick=()=>burstRain();
+
+/* ---------------- messaging ---------------- */
+window.addEventListener("message",event=>{
+  if(event.origin!==location.origin) return;
+  const msg=event.data;
+  const type=msg&&typeof msg==="object"?(msg.type??msg.mode):msg;
+  if(type==="PAUSE_3D") state.paused=true;
+  if(type==="RESUME_3D") state.paused=false;
+  if(type==="SET_MODE"){
+    const m=msg&&typeof msg==="object"?(msg.mode??msg.value):msg;
+    setMode(m);
+  }
+});
+
+/* ---------------- resize ---------------- */
+function resize(){
+  syncGuiVisibility();
+  camera.aspect=window.innerWidth/window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth,window.innerHeight);
+  labelHost.style.width=window.innerWidth+"px";
+  labelHost.style.height=window.innerHeight+"px";
+}
+window.addEventListener("resize",()=>{
+  const m=isMobile();
+  if(m!==mobile){
+    mobile=m;
+    hud.dataset.open=m?"0":"1";
+    syncHud();
+    cardOpen=!m;
+    syncCard();
+    focusSite(cameraSite);
+  }
+  resize();
+});
+
+/* ---------------- overlay placement ---------------- */
+const proj=new T.Vector3();
+function place({anchor,label:node,offset:off,fade}){
+  proj.copy(anchor).project(camera);
+  const visible=proj.z>-1&&proj.z<1;
+  node.style.opacity=visible?String(fade):"0";
+  if(!visible) return;
+  const x=(proj.x*0.5+0.5)*window.innerWidth+off[0];
+  const y=(-proj.y*0.5+0.5)*window.innerHeight+off[1];
+  const marginX=Math.max(48,node.offsetWidth/2+8);
+  const marginY=node.offsetHeight/2+8;
+  node.style.left=clamp(x,marginX,innerWidth-marginX)+"px";
+  node.style.top=clamp(y,marginY,innerHeight-marginY)+"px";
+}
+
+/* ---------------- animation loop ---------------- */
+let last=performance.now();
+let clock=0;
+function frame(now){
+  requestAnimationFrame(frame);
+  const dt=Math.min((now-last)/1000,0.05);
+  last=now;
+  if(state.paused) return;
+  state.frames++;
+  clock+=dt;
+
+  // damped reservoir column physics
+  for(const b of levels) b.force.y=100*(b.target-b.position.y)-14*b.velocity.y;
+  world.step(1/60,dt,4);
+  state.physicsTicks++;
+  reservoirs.forEach((o,i)=>{
+    const h=Math.max(0.03,levels[i].position.y);
+    o.liquid.scale.y=h;
+    o.liquid.position.y=0.05+h/2;
+    o.pulse=state.mode==="rain_boost"?1-((clock*0.72+i/8)%1):Math.max(0,o.pulse-dt*0.55);
+    const g=1+(1-o.pulse)*3.1;
+    o.ripple.scale.setScalar(g);
+    o.ripple.material.opacity=o.pulse*(state.mode==="rain_boost"?1:0.75);
+    o.cap.material.emissiveIntensity=1.1+o.pulse*1.6;
+  });
+
+  // raindrops
+  for(const d of drops){
+    if(!d.active&&state.mode==="rain_boost") startDrop(d);
+    if(!d.active) continue;
+    const p=d.body.position;
+    d.mesh.position.set(p.x,p.y,p.z);
+    if(p.y<=0.35){
+      spawnRipple(p.x,p.z,0x7dd3fc);
+      for(const o of reservoirs){
+        const dx=o.group.position.x-p.x, dz=o.group.position.z-p.z;
+        if(dx*dx+dz*dz<1.4) o.pulse=Math.max(o.pulse,0.7);
+      }
+      d.active=false;
+      d.mesh.visible=false;
+      d.body.position.set(0,-50,0);
+      d.body.velocity.set(0,0,0);
+    }
+  }
+  for(const r of ripplePool){
+    if(!r.mesh.visible) continue;
+    r.life-=dt*0.85;
+    if(r.life<=0){r.mesh.visible=false;continue;}
+    r.mesh.scale.setScalar(0.35+(1-r.life)*3.4);
+    r.mesh.material.opacity=r.life*0.8;
+  }
+
+  // park beacons
+  for(const o of parks){
+    const sc=o.score!=null?o.score:scenarioScore(o.p);
+    const urgency=sc>=20?1:sc>=15?0.78:sc>=10?0.52:0.3;
+    o.crystal.rotation.y+=dt*(1.1+urgency*2.4);
+    o.crystal.rotation.x+=dt*0.42;
+    o.crystal.position.y=1.58+Math.sin(clock*2.2+o.p.lon)*0.06;
+    o.rings.forEach((r,i)=>{
+      const ph=((clock*(0.3+urgency*0.65)+i/3)%1);
+      r.scale.setScalar(0.55+ph*2.7);
+      r.material.opacity=(1-ph)*(0.12+urgency*0.6);
+    });
+    o.pillar.material.emissiveIntensity=0.75+urgency*1.7+Math.sin(clock*3.2)*0.25*urgency;
+    o.crystal.material.emissiveIntensity=1.3+urgency*1.6+Math.sin(clock*4)*0.3*urgency;
+    o.halo.intensity=2.5+urgency*8+Math.sin(clock*4.2)*1.4*urgency;
+  }
+
+  // radar rings
+  radar.children.forEach((r,i)=>{
+    const ph=((clock*0.09+i/6)%1);
+    r.scale.setScalar(0.75+ph*0.5);
+    r.material.opacity=0.2*(1-ph)+0.04;
+  });
+  oceanGrid.rotation.y=clock*0.006;
+
+  // pipeline flow orbs
+  const speed=opts.flowSpeed;
+  for(const f of flows){
+    for(const o of f.orbs){
+      const t=(clock*0.18*speed+o.offset)%1;
+      o.mesh.position.copy(f.curve.getPointAt(t));
+      o.mesh.scale.setScalar(0.7+0.5*Math.sin(clock*6+o.offset*9));
+    }
+  }
+
+  controls.autoRotate=opts.autoRotate&&!camGoal.active&&!state.focusedPark;
+  // camera lerp
+  if(camGoal.active){
+    const k=1-Math.exp(-3.4*dt);
+    camera.position.lerp(camGoal.pos,k);
+    controls.target.lerp(camGoal.target,k);
+    if(camera.position.distanceTo(camGoal.pos)<0.03){
+      camera.position.copy(camGoal.pos);
+      controls.target.copy(camGoal.target);
+      camGoal.active=false;
+    }
+  }
+  controls.update();
+
+  const blend=1-Math.exp(-7*dt);
+  for(const o of [...reservoirs,...parks]){
+    o.fade=T.MathUtils.lerp(o.fade??1,o.dim?(o.p?0.22:0.24):1,blend);
+    if(Math.abs(o.fade-1)<0.001) o.fade=1;
+    for(const mesh of o.group.children){
+      const mat=mesh.material;
+      if(!mat) continue;
+      mat.userData.baseOpacity??=mat.opacity;
+      const animated=mesh===o.ripple||o.rings?.includes(mesh);
+      mat.transparent=true;
+      mat.opacity=(animated?mat.opacity:mat.userData.baseOpacity)*o.fade;
+    }
+    if(o.halo) o.halo.intensity*=o.fade;
+    place(o);
+  }
+  for(const f of flows){
+    const dim=state.focusedPark&&f.parkId!==state.focusedPark;
+    f.fade=T.MathUtils.lerp(f.fade??1,dim?0.14:1,blend);
+    if(Math.abs(f.fade-1)<0.001) f.fade=1;
+    f.tube.material.opacity=0.72*f.fade;
+    for(const orb of f.orbs) orb.mesh.material.opacity=0.95*f.fade;
+  }
+
+  renderer.render(scene,camera);
+}
+
+/* ---------------- boot ---------------- */
+el("stamp").textContent=(data.data_mode==="fallback"?"離線備援資料":"即時資料庫")+" ・ "+String(data.generated_at).replace("T"," ").slice(0,16);
+resize();
+focusSite(-1);
+setMode("realtime");
+state.ready=true;
+requestAnimationFrame(frame);
+</script></body></html>'''
+
+
+def build(output=OUTPUT):
+    data = payload()
+    raw = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(HTML.replace("__DATA__", raw.replace("</", r"<\/")), encoding="utf-8")
+    return data
+
+
+if __name__ == "__main__":
+    snapshot = build()
+    print(OUTPUT, snapshot["data_mode"])
