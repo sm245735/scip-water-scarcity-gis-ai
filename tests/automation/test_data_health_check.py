@@ -139,7 +139,7 @@ class CoverageRuleTests(unittest.TestCase):
         self.assertEqual(metrics["official_limitation_gaps"][0]["stno"], "C0D760")
         self.assertEqual(metrics["official_limitation_gaps"][0]["month"], "2025-03")
         self.assertIn("2025-03", details["C0D760"]["official_limitation_gaps"])
-        self.assertIn("官方 1", summary)
+        self.assertIn("官方停測證實 1", summary)
 
     def test_station_monthly_gaps_unverified_is_fail(self):
         a = _fake_audit(coverage={"C1D000": _coverage(
@@ -207,9 +207,9 @@ class BoundsRuleTests(unittest.TestCase):
     def test_reservoir_bounds_quarantined_is_warn(self):
         rows = [
             dict(src="wra", total=100, negative=1, high=0, missing=1, excess_capacity=0,
-                 quarantined_violations=1, official_nulls=1),
+                 quarantined_violations=1, official_nulls=1, quarantined_suspect_jumps=0, suspect_bounds=0),
             dict(src="bao2", total=10, negative=0, high=0, missing=0, excess_capacity=0,
-                 quarantined_violations=0, official_nulls=0),
+                 quarantined_violations=0, official_nulls=0, quarantined_suspect_jumps=0, suspect_bounds=0),
         ]
         with patch.object(dhc, "query", return_value=rows):
             status, _summary, metrics, _details = dhc.d3_reservoir_bounds(_fake_audit())
@@ -220,9 +220,9 @@ class BoundsRuleTests(unittest.TestCase):
     def test_reservoir_bounds_unflagged_violation_is_fail(self):
         rows = [
             dict(src="wra", total=100, negative=0, high=0, missing=0, excess_capacity=0,
-                 quarantined_violations=0, official_nulls=0),
+                 quarantined_violations=0, official_nulls=0, quarantined_suspect_jumps=0, suspect_bounds=0),
             dict(src="bao2", total=10, negative=0, high=1, missing=0, excess_capacity=0,
-                 quarantined_violations=0, official_nulls=0),
+                 quarantined_violations=0, official_nulls=0, quarantined_suspect_jumps=0, suspect_bounds=0),
         ]
         with patch.object(dhc, "query", return_value=rows):
             status, _summary, metrics, _details = dhc.d3_reservoir_bounds(_fake_audit())
@@ -231,7 +231,7 @@ class BoundsRuleTests(unittest.TestCase):
 
     def test_reservoir_bounds_missing_source_is_fail(self):
         rows = [dict(src="wra", total=1, negative=0, high=0, missing=0, excess_capacity=0,
-                     quarantined_violations=0, official_nulls=0)]
+                     quarantined_violations=0, official_nulls=0, quarantined_suspect_jumps=0, suspect_bounds=0)]
         with patch.object(dhc, "query", return_value=rows):
             status, _summary, _metrics, _details = dhc.d3_reservoir_bounds(_fake_audit())
         self.assertEqual(status, "FAIL")
@@ -240,6 +240,8 @@ class BoundsRuleTests(unittest.TestCase):
         captured = {}
 
         def fake_query(sql):
+            if "quarantined_suspect_jumps" in sql:
+                return [dict(quarantined_suspect_jumps=8)]
             captured["sql"] = sql
             return [dict(src="wra", id=23, pairs=2, jumps=1, max_pp=20.0)]
 
@@ -248,14 +250,21 @@ class BoundsRuleTests(unittest.TestCase):
         sql = captured["sql"]
         self.assertIn("BETWEEN 0 AND 100", sql)
         self.assertIn("negative", sql)
+        self.assertIn("suspect_jump", sql)
+        self.assertIn("zero_check", sql)
         self.assertIn("missing", sql)
         self.assertIn("d-prev_date=1", sql)
         self.assertEqual(status, "WARN")
         self.assertEqual(metrics["jumps"], 1)
+        self.assertEqual(metrics["quarantined_suspect_jumps"], 8)
 
     def test_reservoir_jumps_pass_when_no_jump(self):
-        with patch.object(dhc, "query", return_value=[
-                dict(src="wra", id=23, pairs=2, jumps=0, max_pp=1.0)]):
+        def fake_query(sql):
+            if "quarantined_suspect_jumps" in sql:
+                return [dict(quarantined_suspect_jumps=0)]
+            return [dict(src="wra", id=23, pairs=2, jumps=0, max_pp=1.0)]
+
+        with patch.object(dhc, "query", side_effect=fake_query):
             status, _summary, metrics, _details = dhc.d3_reservoir_jumps(_fake_audit())
         self.assertEqual(status, "PASS")
         self.assertEqual(metrics["jumps"], 0)

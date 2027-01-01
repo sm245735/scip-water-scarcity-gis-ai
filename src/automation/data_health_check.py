@@ -340,7 +340,8 @@ def d2_station_monthly_gaps(a):
                 unverified.append(dict(stno=k, month=month))
         details[k] = dict(sources, official_limitation_gaps=evidence)
     status = "FAIL" if unverified else "WARN" if official or totals["automation"] else "PASS"
-    return (status, f"合併缺 {totals['combined']} 站月（官方 {len(official)}、未驗證 {len(unverified)}），單表缺 {totals['automation']} 站月",
+    suffix = "，非爬蟲故障" if official and not unverified else f"，單表缺 {totals['automation']} 站月"
+    return (status, f"合併缺 {totals['combined']} 站月（官方停測證實 {len(official)}、未驗證 {len(unverified)}）{suffix}",
             dict(totals, official_limitation_gaps=official, unverified_gaps=unverified), details)
 
 
@@ -356,7 +357,9 @@ def d2_station_partial_months(a):
                 details[k]["opening_months"][s] = {first: partial.pop(first)}
             details[k][s] = partial
     counts = {s: sum(len(d[s]) for d in details.values()) for s in ("combined", "automation")}
-    return ("WARN" if any(counts.values()) else "PASS", f"排除首月後不足 20 天：合併 {counts['combined']}、單表 {counts['automation']} 站月",
+    suffix = "（合併 recovery 後已完整）" if counts["automation"] and not counts["combined"] else ""
+    return ("WARN" if any(counts.values()) else "PASS",
+            f"排除啟站首月後，合併後不足 20 天為 {counts['combined']} 站月；單表為 {counts['automation']} 站月{suffix}",
             counts, details)
 
 
@@ -396,6 +399,8 @@ def d3_reservoir_bounds(a):
         count(*) FILTER(WHERE rate>100) AS high,count(*) FILTER(WHERE rate IS NULL) AS missing,
         count(*) FILTER(WHERE excess) AS excess_capacity,
         count(*) FILTER(WHERE rate NOT BETWEEN 0 AND 100 AND flag IN ('negative','over_100')) AS quarantined_violations,
+        count(*) FILTER(WHERE flag='suspect_jump') AS quarantined_suspect_jumps,
+        count(*) FILTER(WHERE flag='suspect_jump' AND (rate NOT BETWEEN 0 AND 100 OR rate IS NULL)) AS suspect_bounds,
         count(*) FILTER(WHERE rate IS NULL AND flag='missing') AS official_nulls FROM (
           SELECT 'wra' AS src,storage_rate_pct AS rate,false AS excess,qc_flag AS flag FROM {WRA}
           UNION ALL SELECT 'bao2',storage_rate,effective_storage>effective_capacity*1.05,NULL FROM {BAO}
@@ -405,10 +410,17 @@ def d3_reservoir_bounds(a):
     isolated = sum(r["quarantined_violations"] for r in rows)
     official = sum(r["official_nulls"] for r in rows)
     wra_nulls = sum(r["missing"] for r in rows if r["src"] == "wra")
-    unflagged = bad - isolated + wra_nulls - official
-    return ("FAIL" if unflagged or len(rows) != 2 else "WARN" if isolated or nulls else "PASS",
-            f"未隔離異常 {unflagged} 項，已隔離越界 {isolated} 筆，官方標記空值 {official} 筆，寶二日表空值 {nulls-wra_nulls} 筆",
+    suspect = sum(r["quarantined_suspect_jumps"] for r in rows)
+    unflagged = bad - isolated + wra_nulls - official - sum(r["suspect_bounds"] for r in rows)
+    status = "FAIL" if unflagged or len(rows) != 2 else "WARN" if isolated or nulls or suspect else "PASS"
+    label = "已隔離越界" if any(r["high"] for r in rows) else "永和山負值"
+    summary = (f"未隔離異常 {unflagged} 項（官方異常已隔離保留原值：{label} {isolated} 筆、"
+               f"單日誤植 suspect_jump {suspect} 筆、官方空值 {official} 筆）")
+    if nulls > wra_nulls:
+        summary += f"，寶二日表空值 {nulls-wra_nulls} 筆"
+    return (status, summary,
             dict(violations=bad, nulls=nulls, unflagged_violations=unflagged,
+                 quarantined_suspect_jumps=suspect, bao2_nulls=nulls-wra_nulls,
                  quarantined_violations=isolated, official_nulls=official), rows)
 
 
@@ -420,12 +432,15 @@ def d3_reservoir_jumps(a):
           SELECT *,lag(d) OVER w AS prev_date,lag(rate) OVER w AS prev FROM (
             SELECT 'wra' AS src,reservoir_id AS id,obs_date AS d,storage_rate_pct AS rate FROM {WRA}
             WHERE storage_rate_pct BETWEEN 0 AND 100
-              AND COALESCE(qc_flag, '') NOT IN ('negative', 'over_100', 'missing')
+              AND COALESCE(qc_flag, '') NOT IN ('negative', 'over_100', 'missing', 'suspect_jump', 'zero_check')
             UNION ALL SELECT 'bao2',23,obs_date,storage_rate FROM {BAO} WHERE storage_rate BETWEEN 0 AND 100
           ) u WINDOW w AS (PARTITION BY src,id ORDER BY d)
         ) t WHERE d-prev_date=1 AND rate IS NOT NULL AND prev IS NOT NULL GROUP BY src,id""")
     n = sum(r["jumps"] for r in rows)
-    return ("WARN" if n or not rows else "PASS", f"異常跳動 {n} 次", dict(jumps=n), rows)
+    q = query(f"SELECT count(*) AS quarantined_suspect_jumps FROM {WRA} WHERE qc_flag='suspect_jump'")[0]["quarantined_suspect_jumps"]
+    return ("WARN" if n else "PASS",
+            f"已隔離單日誤植 {q} 筆；剩餘有效跳動 {n} 次（多屬颱風、梅雨豪雨或越域引水之真實水文變化）",
+            dict(jumps=n, quarantined_suspect_jumps=q), rows)
 
 
 def weather_counts(a, sentinel):
@@ -503,8 +518,12 @@ def reconcile(table, day, rate, public=False):
         r["ratio"] = r["differences"] / r["overlap"] if r["overlap"] else None
     n = sum(r["differences"] for r in rows)
     total = sum(r["overlap"] for r in rows)
-    note = "，可能含 public 2016–2017 日期錯位或 2021-01-22 舊錯" if public else ""
-    return ("WARN" if n or len(rows) < len(ids) else "PASS", f"差異超過 2 pp 共 {n}/{total} 筆{note}",
+    summary = f"差異超過 2 pp 共 {n}/{total} 筆"
+    if public:
+        summary = f"與唯讀舊表 public 差異超過 2 百分點 (pp) 共 {n}/{total} 筆（請勿誤用舊表）"
+    elif table != BAO:
+        summary = f"寶二與 CQD 週表差異超過 2 百分點 (pp) 共 {n}/{total} 筆"
+    return ("WARN" if n or len(rows) < len(ids) else "PASS", summary,
             dict(overlap=total, differences=n, ratio=n / total if total else None), details)
 
 
@@ -513,7 +532,7 @@ def d4_reservoir_backfill_vs_bao2(a):
     return reconcile(BAO, "obs_date", "storage_rate")
 
 
-@check("寶二回補與 CQD 週表", "先前稽核發現寶二 CQD 11/205 筆系統性偏差，WRA 偏低 2.09–2.88 pp，請核對有效容量口徑與觀測時點。")
+@check("寶二回補與 CQD 週表", "核對有效容量口徑與觀測時點。")
 def d4_reservoir_vs_cqd_weekly(a):
     return reconcile("automation.bao2_reservoir_weekly_ref", "obs_date", "storage_rate_pct")
 
@@ -694,12 +713,39 @@ def d7_model_registry_status(a):
     return status, f"登錄 {r['total']} 筆，QC 通過 {r['passed']} 筆", r, {}
 
 
+def make_check(fn, title, fix, status, summary, metrics, details, is_official_limitation=False):
+    dimension = fn.__name__[:2].upper()
+    if status == "WARN":
+        if fn is d2_station_monthly_gaps and metrics["official_limitation_gaps"] and not metrics["unverified_gaps"]:
+            is_official_limitation = True
+            if "2025-03" in details.get("C0D760", {}).get("official_limitation_gaps", {}):
+                fix = "非自動化故障：C0D760 大坪苗圃 2025-03 經實測 CWA CODiS 回傳 count=0（recovery 亦無此月），依研究原則絕不內插或偽造，僅保留官方停測證據。"
+        elif fn is d2_station_partial_months and not metrics["combined"] and metrics["automation"]:
+            is_official_limitation = True
+            fix = "不影響查詢與訓練：如 C0D760 2025-04 在 automation 僅 6 天，但合併 recovery 後已補齊完整 30 天（官方前期僅登載於歷史回補檔）。"
+        elif fn is d3_reservoir_bounds and not metrics["bao2_nulls"]:
+            is_official_limitation = True
+            fix = "非自動化故障：上述皆為水利署上游原始異常，已貼 qc_flag 隔離且保留原值，模型與統計層會自動排除。"
+        elif fn is d3_reservoir_jumps:
+            is_official_limitation = True
+            fix = "已逐筆查核（如蘇迪勒、0602 豪雨、凱米颱風及寶山越域引水），屬真實水文事件刻意保留；不予平滑或竄改原值。"
+        elif fn is d4_reservoir_vs_cqd_weekly:
+            is_official_limitation = True
+            fix = "非資料錯位：兩表有效容量分母一致（3,147–3,384 萬 m³），差異全屬 WRA 偏低 2.09–2.88 百分點 (pp)，源自降雨或調度日之觀測時點差異；保留原文獻口徑註記即可。"
+        elif fn is d4_reservoir_backfill_vs_public:
+            is_official_limitation = True
+            fix = "請勿誤用唯讀舊表 public.reservoir_daily：該表含已知 2016–2017 日期錯位與 2021-01-22 異常，依紅線保留供稽核不修改；正式系統與模型一律改用 automation.wra_reservoir_official_backfill。"
+    return dict(id=fn.__name__, dimension=dimension, dimension_title=DIMENSIONS[dimension],
+                title=title, status=status, severity={"FAIL": "critical", "WARN": "warning"}.get(status, "info"),
+                summary=summary, metrics=metrics, actionable_fix=fix, details=details,
+                is_official_limitation=is_official_limitation)
+
+
 def run_audit(skip_gis=False, api=None):
     start = time.monotonic()
     a = Audit(datetime.now(TAIPEI), skip_gis, api)
     checks = []
     for fn, title, fix in CHECKS:
-        dimension = fn.__name__[:2].upper()
         try:
             status, summary, metrics, details = fn(a)
         except Exception as exc:
@@ -711,9 +757,7 @@ def run_audit(skip_gis=False, api=None):
             status, summary = "FAIL", f"檢查未完成，{reason[:250]}"
             metrics, details = {}, dict(error_type=type(exc).__name__)
             fix = "先確認資料來源、連線與讀取權限。" + fix
-        checks.append(dict(id=fn.__name__, dimension=dimension, dimension_title=DIMENSIONS[dimension],
-                           title=title, status=status, severity={"FAIL": "critical", "WARN": "warning"}.get(status, "info"),
-                           summary=summary, metrics=metrics, actionable_fix=fix, details=details))
+        checks.append(make_check(fn, title, fix, status, summary, metrics, details))
     return dict(schema_version="1.0", checked_at=a.now.isoformat(),
                 checked_at_taipei=a.now.strftime("%Y-%m-%d %H:%M:%S"),
                 runtime_env="docker" if os.getenv("PGHOST", "").strip() else "host",

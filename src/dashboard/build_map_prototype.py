@@ -1296,14 +1296,27 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .health-details-body { padding: 0 14px 12px; }
   .health-details-note { font-size: 11.5px; color: var(--muted); margin: 0 0 8px; }
   .health-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
-  .admin-table.health-table { min-width: 620px; }
-  .health-table th, .health-table td { padding: 7px 9px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  .admin-table.health-table { min-width: 620px; table-layout: fixed; }
+  .health-table th, .health-table td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
   .health-table th { background: #f8fafc; font-weight: 700; color: var(--ink); white-space: nowrap; }
   .admin-table.health-table th { font-size: 12.5px; }
-  .admin-table.health-table td { font-size: 13.5px; line-height: 1.5; }
+  .admin-table.health-table td { font-size: 13.5px; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
+  .admin-table.health-table th:nth-child(1) { width: 15%; }
+  .admin-table.health-table th:nth-child(2) { width: 23%; }
+  .admin-table.health-table th:nth-child(3) { width: 27%; }
+  .admin-table.health-table th:nth-child(4) { width: 35%; }
   .health-fix-cell { background: #fffbeb; }
   .health-fix-cell.is-fail { background: #fef2f2; }
   .health-id-cell { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; color: #64748b; white-space: nowrap; }
+  /* 官方限制膠囊標籤：明確區隔「官方既有限制／舊表警告」與「系統真的壞掉」 */
+  .health-official-pill {
+    display: inline-block; margin-top: 4px; padding: 2px 8px;
+    background: #e0f2fe; color: #075985; border: 1px solid #bae6fd;
+    border-radius: 999px; font-size: 11px; line-height: 1.5;
+    white-space: nowrap; font-weight: 700;
+  }
+  /* 單位白話說明（pp＝百分點） */
+  .health-unit-note { font-size: 12.5px; color: #334155; margin-top: 6px; line-height: 1.6; }
   .health-empty { font-size: 12px; color: var(--muted); padding: 10px 0; }
   @media (max-width: 720px) {
     .health-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -2610,6 +2623,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           </div>
           <div class="health-warn-summary" id="health-warn-summary" hidden></div>
           <div class="health-skip-note" id="health-skip-note" hidden></div>
+          <div class="health-unit-note">💡 單位說明：pp＝百分點（percentage points），例如蓄水率由 50% 變 40% 是下降 10 個百分點（10 pp），而非下降 10%。</div>
         </div>
 
         <div class="health-dims-grid" id="health-dimensions-grid"></div>
@@ -6092,13 +6106,17 @@ function renderHealthDimensionCard(dim, rows) {
 function renderHealthCheckTable(rows) {
   if (!rows || !rows.length) return '<p class="health-empty">此維度沒有檢查項目。</p>';
   let html = '<div class="admin-table-wrap"><table class="admin-table health-table"><thead><tr>' +
-    '<th>狀態</th><th>檢查項目</th><th>結果摘要</th><th>處置建議</th></tr></thead><tbody>';
+    '<th>狀態</th><th>檢查項目</th><th>結果摘要</th><th>查證說明／處置建議</th></tr></thead><tbody>';
   rows.forEach(function (c) {
     const status = String(c.status || 'SKIP').toUpperCase();
     const fixCls = status === 'FAIL' ? 'health-fix-cell is-fail' : (status === 'WARN' ? 'health-fix-cell' : '');
     const fix = c.actionable_fix ? escHtml(c.actionable_fix) : '—';
+    // 官方限制（非系統故障）膠囊標籤：後端 is_official_limitation===true 時顯示於狀態徽章下方
+    const officialPill = (c.is_official_limitation === true)
+      ? '<br><span class="health-official-pill">📌 官方限制・非系統故障</span>'
+      : '';
     html += '<tr>' +
-      '<td>' + healthChip(status) + '</td>' +
+      '<td>' + healthChip(status) + officialPill + '</td>' +
       '<td><strong>' + escHtml(c.title || '未命名檢查') + '</strong><br><span class="health-id-cell">' + escHtml(c.id || '') + '</span></td>' +
       '<td>' + escHtml(c.summary || '—') + '</td>' +
       '<td class="' + fixCls + '">' + fix + '</td>' +
