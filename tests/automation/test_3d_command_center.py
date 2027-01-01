@@ -297,7 +297,19 @@ class BuilderTests(unittest.TestCase):
                         self.assertGreaterEqual(len(ring), 4)
                         self.assertEqual(ring[0], ring[-1])
                         self.assertTrue(all(a != b for a, b in zip(ring, ring[1:])))
-        self.assertEqual(len(data["cwa_stations"]), 39)
+        self.assertEqual(len(data["cwa_stations"]), 23)
+        names = {s["stname"] for s in data["cwa_stations"]}
+        self.assertFalse(names & {"大河", "造橋", "頭份", "寶山"})
+        self.assertEqual(data["paired_stations_by_reservoir"]["22"], [])
+        self.assertIn('id="fx-stations-lbl"', html)
+        self.assertIn("共用頭前溪上坪攔河堰", html)
+        try:
+            import shapely.geometry
+        except ImportError:
+            pass
+        else:
+            for station in data["cwa_stations"]:
+                self.assertEqual(station["watershed_relation"], "集水區內", station["stname"])
         self.assertTrue(all("watershed_relation" in s for s in data["cwa_stations"]))
         self.assertTrue(all(s["stno"] for s in data["cwa_stations"]))
         self.assertEqual(len(data["taiwan_counties"]["features"]), 22)
@@ -305,7 +317,12 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(len(data["supply_edges"]), 8)
         self.assertEqual({r["reservoir_id"]: r["min_2021_rate"] for r in data["reservoirs"]},
                          {12: 7.89, 22: 6.66, 23: 2.61, 30: 1.1, 39: 3.59, 49: 2.08, 56: 34.33, 106: .98})
+        self.assertIn("水庫特性", html)
+        self.assertIn("離槽式水庫（越域引水）", html)
+        self.assertEqual(len(data["reservoirs"]), 8)
         for row in data["reservoirs"]:
+            for key in ("type_badge", "water_source", "dam_type", "operation", "hydro_trait"):
+                self.assertTrue(row["profile"][key], (row["reservoir_id"], key))
             self.assertEqual(row["min_2021_date"], builder.DROUGHT[row["reservoir_id"]][1])
 
 

@@ -40,6 +40,65 @@ except ImportError:
 
 GIS = ROOT / "data/gis_phase0"
 OUTPUT = ROOT / "data/dashboard/command_center_3d.html"
+RESERVOIR_PROFILES = {
+    23: {
+        "type_badge": "離槽式水庫（越域引水）",
+        "water_source": "頭前溪支流上坪溪（經上坪攔河堰引水隧道引入）",
+        "dam_type": "中央心層分區滾壓土石壩（壩高 61 m）",
+        "operation": "與寶山水庫聯通運用，肩負竹科高耗水半導體核心供水",
+        "hydro_trait": "直接集水面積僅 2.84 km²，須仰賴上坪攔河堰（229.95 km²）越域引水蓄存；庫容精巧但產業需水剛性高，枯水期降幅顯著快於大型在槽水庫。",
+    },
+    22: {
+        "type_badge": "離槽式水庫（共用上坪堰）",
+        "water_source": "頭前溪上坪溪（與寶二共用上坪攔河堰引水）",
+        "dam_type": "土石壩（壩高 34.5 m）",
+        "operation": "與寶山第二水庫聯合調度，供應新竹民生與竹科用水",
+        "hydro_trait": "直接集水面積僅 3.03 km²（區內無氣象測站），且有效容量為八庫最小（約 501 萬 m³），主要依賴上坪堰引水補充並與寶二互為調度。",
+    },
+    49: {
+        "type_badge": "離槽式水庫（無閘門溢洪）",
+        "water_source": "中港溪支流南庄溪（經田美攔河堰導水路引水）",
+        "dam_type": "土石壩＋無水門自由溢洪道",
+        "operation": "苗栗地區主供應，並跨區備援支援竹科用水",
+        "hydro_trait": "直接集水區僅 4.73 km²，主要水源來自田美攔河堰（143.41 km²）越域引水，屬竹科乾旱期間的關鍵跨區備援水庫。",
+    },
+    106: {
+        "type_badge": "離槽兼在槽（跨流域＋鋸齒堰）",
+        "water_source": "景山溪（52.78 km²）＋大安溪士林攔河堰越域引水（450.04 km²）",
+        "dam_type": "土石壩＋全臺唯一大型鋸齒堰自由溢洪道",
+        "operation": "士林水力發電尾水入庫，主供大臺中民生與中科",
+        "hydro_trait": "兼具大安溪越域引水與發電尾水調節功能，為中部科學園區最核心的公共給水水庫。",
+    },
+    30: {
+        "type_badge": "在槽式高山薄拱壩",
+        "water_source": "大甲溪上游高山流域（600.02 km²）",
+        "dam_type": "混凝土雙曲線薄拱壩（壩高 180 m，全臺最高）",
+        "operation": "大甲溪多目標水力發電串聯最上游樞紐，下游銜接石岡壩支援中科",
+        "hydro_trait": "直接集水區為八庫最大，水情受高山地形降雨與台電發電放水調度雙重影響。",
+    },
+    39: {
+        "type_badge": "在槽式巨型土石壩（全臺最大）",
+        "water_source": "曾文溪上游流域（484.57 km²）",
+        "dam_type": "土石壩（壩高 133 m，有效容量約 4.87 億 m³ 全臺第一）",
+        "operation": "與烏山頭水庫串聯運用，兼顧嘉南農業灌溉與南科供水",
+        "hydro_trait": "庫容龐大具跨季蓄豐濟枯能力，但南部豐枯季降雨懸殊，連年少颱時仍具高度枯旱風險。",
+    },
+    56: {
+        "type_badge": "串聯離槽式水庫（珊瑚潭）",
+        "water_source": "直接集水區（77.61 km²）＋曾文水庫放水經東口攔河堰引入",
+        "dam_type": "半水力沖填土石壩（嘉南大圳核心）",
+        "operation": "與曾文水庫串聯聯合運用，穩定嘉南灌溉與南科工業用水",
+        "hydro_trait": "雖自有集水區有限，但因承接曾文水庫發電尾水，實際蓄水高度連動曾文上游水情。",
+    },
+    12: {
+        "type_badge": "在槽＋越域引水聯合型",
+        "water_source": "後堀溪（108.52 km²）＋高屏溪旗山溪甲仙攔河堰越域引水（404.68 km²）",
+        "dam_type": "中央不透水心層分區土石壩",
+        "operation": "與高屏堰聯通，雙向支援臺南（南科）與大高雄民生工業",
+        "hydro_trait": "高度仰賴甲仙攔河堰豐水期越域引水，為南部科學園區雙核心水源之一。",
+    },
+}
+
 DROUGHT = {
     12: (7.89, "2021-05-30"), 22: (6.66, "2021-05-25"),
     23: (2.61, "2021-05-30"), 30: (1.10, "2021-05-24"),
@@ -336,7 +395,8 @@ def payload():
             low, date = DROUGHT[rid]
             edge = dict(park_id=pid, reservoir_id=rid, name=r["name"], role=r["role"])
             edges.append(edge)
-            item = dict(edge, lon=r["lon"], lat=r["lat"], obs_date=r["latest_date"],
+            item = dict(edge, profile=RESERVOIR_PROFILES.get(rid),
+                        lon=r["lon"], lat=r["lat"], obs_date=r["latest_date"],
                         storage_rate=r["latest_storage_pct"], effective_storage=r["latest_effective_storage"],
                         effective_capacity=r["latest_effective_capacity"], min_2021_rate=low, min_2021_date=date)
             for source in ("latest", "minimum"):
@@ -436,6 +496,9 @@ select{max-width:100%}
 #detail h3{font-size:13px;color:#a5f3fc;border-top:1px solid var(--edge);margin:12px 0 6px;padding-top:9px}
 #detail a{color:#89dcff;text-underline-offset:3px}
 #detail article{padding:7px 0;border-bottom:1px solid #ffffff19}
+#detail .reservoir-profile{white-space:normal;overflow-wrap:anywhere;line-height:1.6}
+#detail .reservoir-profile p{margin:6px 0 0}
+#detail .reservoir-profile strong{display:block;color:#a5f3fc}
 #detail small{display:block;color:#9fc2d6;font-size:11px}
 #detail table{width:100%;font-size:11px;border-collapse:collapse;text-align:right;table-layout:fixed}
 #detail th,#detail td{padding:4px 2px;border-bottom:1px solid #ffffff12}
@@ -627,7 +690,7 @@ select{max-width:100%}
     <div class="lbl key">GIS 圖層疊加</div>
     <label>水庫集水區<input type="checkbox" data-fx="watersheds"></label>
     <label>科學園區範圍<input type="checkbox" data-fx="parkPolys"></label>
-    <label>氣象觀測站 (39)<input type="checkbox" data-fx="stations"></label>
+    <label><span id="fx-stations-lbl">氣象觀測站</span><input type="checkbox" data-fx="stations"></label>
   </div>
   <div id="info-pop" class="info" hidden>
     <b>說明：</b><br>
@@ -709,6 +772,7 @@ import GUI from "lil-gui";
 
 const el=id=>document.getElementById(id);
 const data=JSON.parse(el("cc3d-data").textContent);
+el("fx-stations-lbl").textContent="氣象觀測站 ("+data.cwa_stations.length+")";
 const state=window.__CC3D_STATE__={focusedPark:null,mlHorizon:"d14",activeTab:"overview",
   historyDate:null,historyData:null,historyLoaded:false,visibleStationLabels:0,
   layers:{watersheds:true,parkPolys:true,stations:true},
@@ -1371,6 +1435,16 @@ function watershedCard(r){
     "<br>主管機關："+esc(m.unit)+(m.note?muted(m.note):"")+
     "<br>圖資來源："+esc(m.source_system)+"（"+esc(m.build_date)+"） "+link(m.source_url,"官方來源 ↗")+"</article>";
 }
+const pairedStations=r=>data.paired_stations_by_reservoir?.[String(r.reservoir_id)]??[];
+function reservoirProfileCard(s){
+  const pr=s.profile;
+  if(!pr) return "";
+  const field=(label,value)=>"<p><strong>"+label+"</strong>"+esc(value)+"</p>";
+  return heading("🏛️ 水庫特性")+'<article class="reservoir-profile">'+badge(pr.type_badge)+
+    field("主要水源",pr.water_source)+field("壩型／特色",pr.dam_type)+field("調度機制",pr.operation)+
+    "<p>"+esc(pr.hydro_trait)+"</p></article>"+watershedCard(s)+
+    "<p>集水區內配對測站："+pairedStations(s).length+" 站</p>";
+}
 function water(p,selected){
   const id=p?.park_id,g=parkUsage,u=g?.by_park?.[id];
   const supply=p?supplyFor(p).sort((a,b)=>Number(b===selected)-Number(a===selected)):data.reservoirs;
@@ -1386,11 +1460,17 @@ function water(p,selected){
     "<article><b>集水區與測站空間配對來源說明</b><br>集水區圖資：經濟部水利署 水利空間資訊服務平台《水庫集水區圖資》（RESERVOIR.shp，建置日 2023-05-05） "+
     link(data.watershed_meta_by_reservoir?.[String(supply[0]?.reservoir_id)]?.source_url,"官方圖資下載 ↗",true)+
     "<br>氣象／雨量測站：中央氣象署（CWA）CODiS 氣候資料服務系統。依官方集水區空間疊套、距庫距離與設站年限篩選。</article>"+
-    list(supply,r=>'<div class="tag live">'+esc(r.name)+'</div>'+watershedCard(r)+
-      list(data.paired_stations_by_reservoir?.[String(r.reservoir_id)],s=>"<article>"+badge(s.station_class==="rain_only"?"雨量站":"氣象站")+
+    list(supply,r=>{
+      const stations=pairedStations(r);
+      const header='<div class="tag live">'+esc(r.name)+'</div>'+
+        (r.profile?.type_badge?"<br>"+badge(r.profile.type_badge):"")+watershedCard(r);
+      if(!stations.length && r.reservoir_id===22)
+        return header+"<article>直接集水區（3.03 km²）內無氣象測站；本庫與寶山第二水庫共用頭前溪上坪攔河堰（229.95 km²）引水，水文監測共參寶二上坪堰集水區測站。</article>";
+      return header+list(stations,s=>"<article>"+badge(s.station_class==="rain_only"?"雨量站":"氣象站")+
       " "+esc(s.stno)+" "+esc(s.stname)+muted("海拔 "+(s.height??"—")+" · 距庫 "+fmt(s.distance_km,2)+" km · "+(s.opened_year??"—")+" 設站")+
       (s.watershed_relation==="集水區內"?badge(s.watershed_relation,2):s.watershed_relation?
-        '<small style="color:#bae6fd">'+esc(s.watershed_relation)+'</small>':"")+"</article>"));
+        '<small style="color:#bae6fd">'+esc(s.watershed_relation)+'</small>':"")+"</article>");
+    });
 }
 const observation=r=>state.historyData?.reservoirs?.[String(r.reservoir_id)]??{};
 function historicalRisk(p){
@@ -1513,7 +1593,7 @@ function select(i){
       "<div class=\"kv\"><span>觀測日期 <button type=\"button\" class=\"mini-tip\" data-tip=\"經濟部水利署（Water Resources Agency, WRA）自動化取得資料\" aria-label=\"資料來源說明\">ⓘ</button></span><b>"+esc(s.obs_date)+"</b></div>"+
       "<div class=\"kv\"><span>供應園區</span><b>"+esc(parkName)+"</b></div>"+
       "<div class=\"kv\"><span>供水角色</span><b>"+esc(s.role)+"</b></div>"+
-      "<p class=\"note\">黃色標記＝2021 年 5 月大旱時的最低蓄水率。</p>";
+      "<p class=\"note\">黃色標記＝2021 年 5 月大旱時的最低蓄水率。</p>"+reservoirProfileCard(s);
   }
 }
 

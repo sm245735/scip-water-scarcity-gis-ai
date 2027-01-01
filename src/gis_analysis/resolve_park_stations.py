@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 Phase 0 氣象站配對定案腳本：
-結合 `CWA_Station_List.csv`（891 站）、`110年度全臺839子集水區範圍圖_UTF8.shp`（若有匹配）與
+結合 `CWA_Station_List.csv`（891 站）、`RESERVOIR.zip` 官方集水區與
 `key_reservoirs.geojson`，為北／中／南三大科學園區 8 座關鍵水庫鎖定 CWA CODiS 測站清單，
 產出正式設定檔 `config/parks_config.json` 與 `data/gis_phase0/selected_cwa_stations.geojson`。
 """
@@ -9,10 +9,16 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import io
 import json
 import math
+import zipfile
 from pathlib import Path
 from typing import Any
+
+from pyproj import Transformer
+from shapely.geometry import Point, shape
+from shapely.ops import transform, unary_union
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKSPACE_ROOT = REPO_ROOT.parent
@@ -21,7 +27,7 @@ CONFIG_PATH = REPO_ROOT / "config" / "parks_config.json"
 STATION_CSV = WORKSPACE_ROOT / "03. 資料" / "08. 氣溫資料" / "CWA_Station_List.csv"
 
 # 竹科（寶二）已通過前期稽核鎖定之核心 5 站 + 2 新站觀察名單
-LOCKED_HSINCHU_CORE = ["C0D580", "C0D550", "72D080", "C1D410", "C1D420"]
+LOCKED_HSINCHU_CORE = ["72D080", "C0D550", "C0D580", "C1D410", "C1D420"]
 LOCKED_HSINCHU_WATCH = ["C0D760", "C2D790"]
 
 
@@ -80,8 +86,8 @@ def load_cwa_stations() -> list[dict[str, Any]]:
         rows.append({
             "stno": stno,
             "stname": str(r.get("stname", "")).strip(),
-            "lon": round(lon, 5),
-            "lat": round(lat, 5),
+            "lon": lon,
+            "lat": lat,
             "height": str(r.get("height", "")).strip(),
             "city": str(r.get("city", "")).strip(),
             "opened": str(r.get("st_crtdt", "")).strip(),
@@ -94,16 +100,91 @@ def load_cwa_stations() -> list[dict[str, Any]]:
     return rows
 
 
+WATERSHED_ZIP = WORKSPACE_ROOT / "03. 資料" / "05. 集水區" / "RESERVOIR.zip"
+WATERSHED_NAMES = {
+    23: ("寶山第二水庫", "寶山第二水庫(上坪堰)"),
+    22: ("寶山水庫",),
+    49: ("永和山水庫", "永和山水庫(田美攔河堰)"),
+    106: ("鯉魚潭水庫", "士林攔河堰"),
+    30: ("德基水庫",),
+    39: ("曾文水庫",),
+    56: ("烏山頭水庫",),
+    12: ("南化水庫", "甲仙攔河堰"),
+}
+
+
+def load_watersheds(project: Transformer) -> dict[int, Any]:
+    """優先使用未簡化的官方 EPSG:3826 圖資，僅在 ZIP 缺失時改用 GeoJSON。"""
+    try:
+        source = zipfile.ZipFile(WATERSHED_ZIP, "r")
+    except FileNotFoundError:
+        path = GIS_DIR / "reservoir_watersheds.geojson"
+        features = json.loads(path.read_text(encoding="utf-8"))["features"]
+        return {
+            int(f["properties"]["reservoir_id"]): transform(project.transform, shape(f["geometry"]))
+            for f in features
+        }
+
+    parts = {name: [] for names in WATERSHED_NAMES.values() for name in names}
+    with source:
+        import shapefile
+
+        streams = {
+            ext: io.BytesIO(source.read(f"reservoir.{ext}"))
+            for ext in ("shp", "shx", "dbf")
+        }
+        with shapefile.Reader(**streams, encoding="utf-8") as reader:
+            for item in reader.iterShapeRecords():
+                name = item.record["Name"].strip()
+                if name not in parts:
+                    continue
+                geom = shape(item.shape.__geo_interface__)
+                if not geom.is_valid:
+                    geom = geom.buffer(0)
+                if geom.is_empty or not geom.is_valid:
+                    raise ValueError(f"Invalid source geometry for {name}")
+                parts[name].append(geom)
+
+    missing = [name for name, polygons in parts.items() if not polygons]
+    if missing:
+        raise ValueError(f"Missing official names: {missing}")
+    return {
+        rid: unary_union([geom for name in names for geom in parts[name]])
+        for rid, names in WATERSHED_NAMES.items()
+    }
+
+
+def select_stations(rid: int, inside: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if rid == 23:
+        by_code = {s["stno"]: s for s in inside}
+        return [by_code[c] for c in LOCKED_HSINCHU_CORE + LOCKED_HSINCHU_WATCH if c in by_code]
+
+    ranked = sorted(
+        (s for s in inside if s["opened_year"] is not None),
+        key=lambda s: (s["opened_year"], s["stno"]),
+    )
+    long_term = [s for s in ranked if s["opened_year"] <= 2015]
+    if len(long_term) >= 3:
+        return long_term[:4]
+    historical = [s for s in ranked if s["opened_year"] <= 2020]
+    return (historical or ranked)[:4]
+
+
 def main() -> int:
-    stations = load_cwa_stations()
-    st_map = {s["stno"]: s for s in stations}
+    project = Transformer.from_crs("EPSG:4326", "EPSG:3826", always_xy=True)
+    watersheds = load_watersheds(project)
+    candidates = [
+        (s, Point(*project.transform(s["lon"], s["lat"])))
+        for s in load_cwa_stations()
+        if s["active"] and "雷達" not in s["stname"]
+    ]
     res_fc = json.loads((GIS_DIR / "key_reservoirs.geojson").read_text(encoding="utf-8"))
     res_list = [f["properties"] for f in res_fc["features"]]
 
     parks_meta = {
         "hsinchu": {
             "park_id": "hsinchu",
-            "park_name": "新竹科學園區（北科）",
+            "park_name": "新竹科學園區（竹科）",
             "phase": "Phase A（論文深度實證核心：完整 10 年 CODiS 氣象＋v3 LSTM 精準機率＋5×5 風險矩陣）",
             "polygon_source": "OpenStreetMap relation/10351419（附本機手繪 SHP 對照圖層）",
             "primary_reservoir_id": 23,
@@ -133,45 +214,32 @@ def main() -> int:
         rlon, rlat = float(res["lon"]), float(res["lat"])
         paired: list[dict[str, Any]] = []
 
-        if res["reservoir_id"] == 23:
-            # 寶山第二水庫：強制沿用已稽核之 5 核心站 + 2 觀察站
-            for code in LOCKED_HSINCHU_CORE + LOCKED_HSINCHU_WATCH:
-                s = st_map.get(code)
-                if not s:
-                    continue
-                d_km = round(haversine_km(rlon, rlat, s["lon"], s["lat"]), 2)
+        rid = res["reservoir_id"]
+        geom = watersheds[rid]
+        inside = [s for s, pt in candidates if geom.contains(pt)]
+        for s in select_stations(rid, inside):
+            code = s["stno"]
+            role = "watershed_inside_official"
+            contract = "CWA CODiS 網頁品管檔（待下載稽核）"
+            if rid == 23:
                 role = "locked_core_gold" if code in LOCKED_HSINCHU_CORE else "new_station_watch"
-                rec = {**s, "distance_km": d_km, "pair_role": role, "data_source_contract": "CWA CODiS 網頁品管檔（Gold）"}
-                paired.append(rec)
-                selected_features_by_key[(code, res["name"])] = rec
-        else:
-            # 其他 7 座水庫：篩選 active 且設站 <= 2015 年，25 km 內依距離排序挑最多 3 氣象全項站 + 2 雨量站
-            cands = []
-            for s in stations:
-                if not s["active"] or s["opened_year"] is None or s["opened_year"] > 2015:
-                    continue
-                if "雷達" in s["stname"]:
-                    continue
-                d_km = haversine_km(rlon, rlat, s["lon"], s["lat"])
-                if d_km <= 25.0:
-                    cands.append((d_km, s))
-            cands.sort(key=lambda x: x[0])
-            full_picks = [(d, s) for d, s in cands if s["station_class"] == "weather_full"][:3]
-            rain_picks = [(d, s) for d, s in cands if s["station_class"] == "rain_only"][:2]
-            for d_km, s in sorted(full_picks + rain_picks, key=lambda x: x[0]):
-                rec = {
-                    **s,
-                    "distance_km": round(d_km, 2),
-                    "pair_role": "candidate_phase_b",
-                    "data_source_contract": "CWA CODiS 網頁品管檔（待下載稽核）",
-                }
-                paired.append(rec)
-                selected_features_by_key[(s["stno"], res["name"])] = rec
+                contract = "CWA CODiS 網頁品管檔（Gold）"
+            rec = {
+                **s,
+                "distance_km": round(haversine_km(rlon, rlat, s["lon"], s["lat"]), 2),
+                "watershed_relation": "集水區內",
+                "pair_role": role,
+                "data_source_contract": contract,
+            }
+            paired.append(rec)
+            selected_features_by_key[(code, res["name"])] = rec
 
-        parks_meta[pid]["reservoirs"].append({
-            **res,
-            "paired_cwa_stations": paired,
-        })
+        reservoir = {**res, "paired_cwa_stations": paired}
+        if rid == 22 and not inside:
+            reservoir["shared_watershed_note"] = (
+                "直接集水區（3.03 km²）內無氣象測站；與寶山第二水庫共用頭前溪上坪攔河堰（229.95 km²）引水。"
+            )
+        parks_meta[pid]["reservoirs"].append(reservoir)
 
     # 去重產出測站 GeoJSON（同站服務多水庫時合併 reservoir 清單）
     by_stno: dict[str, dict[str, Any]] = {}
@@ -208,6 +276,7 @@ def main() -> int:
             "taiwan_counties": "data/gis_phase0/taiwan_counties.geojson",
             "key_reservoirs": "data/gis_phase0/key_reservoirs.geojson",
             "key_reservoir_polygons": "data/gis_phase0/key_reservoir_polygons.geojson",
+            "reservoir_watersheds": "data/gis_phase0/reservoir_watersheds.geojson",
             "selected_cwa_stations": "data/gis_phase0/selected_cwa_stations.geojson",
         },
         "parks": list(parks_meta.values()),
