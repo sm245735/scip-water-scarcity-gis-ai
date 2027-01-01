@@ -4,11 +4,15 @@
 
 步驟（依序執行，單一來源失敗不會中斷整條管線）：
   1. fetch_bao2_wra.py      → 抓取最新寶二水庫日報（automation.bao2_reservoir_daily）
-  2. fetch_noaa_oni.py      → 更新 NOAA ONI 季指數（automation.noaa_oni_monthly）
-  3. fetch_news_bulletins.py --live → 抓取公開新聞／氣象展望（automation.news_bulletins）
-  4. score_matrix_5x5.py --sync-bulletin-impacts --upsert-matrix → M2 5×5 矩陣（M1–M3 連動）
-  5. compute_baseline_risk_scores()   → 寫入 risk.daily_scores
-  6. build_map_prototype.py / build_dashboard.py / build_3d_command_center.py → 刷新互動式視覺化
+  2. fetch_wra_official_backfill.py --recent-days 7 --skip-audit
+                              → 水利署官方 API 更新 8 座水庫近 7 日日報
+                                （automation.wra_reservoir_official_backfill）
+  3. fetch_noaa_oni.py      → 更新 NOAA ONI 季指數（automation.noaa_oni_monthly）
+  4. fetch_news_bulletins.py --live → 抓取公開新聞／氣象展望（automation.news_bulletins）
+  5. score_matrix_5x5.py --sync-bulletin-impacts --upsert-matrix → M2 5×5 矩陣（M1–M3 連動）
+  6. compute_baseline_risk_scores()   → 寫入 risk.daily_scores
+  7. build_map_prototype.py / build_dashboard.py / build_3d_command_center.py → 刷新互動式視覺化
+  8. data_health_check.py --quiet → 資料健康檢查（失敗不中斷管線）
 
 資料庫連線模式（雙軌）：
   - 設定 PGHOST 環境變數 → 使用本機 psql（沿用 PGPASSWORD 環境變數，不落盤、不印出）
@@ -40,7 +44,14 @@ STEP_TIMEOUT_SEC = 900
 PSQL_TIMEOUT_SEC = 60
 OUTPUT_TAIL_CHARS = 400
 
-FETCH_STEPS = ("fetch_bao2_wra", "fetch_noaa_oni", "fetch_news_bulletins", "fetch_nstc_water_usage", "fetch_codis_weather")
+FETCH_STEPS = (
+    "fetch_bao2_wra",
+    "fetch_wra_8reservoirs",
+    "fetch_noaa_oni",
+    "fetch_news_bulletins",
+    "fetch_nstc_water_usage",
+    "fetch_codis_weather",
+)
 
 _SECRET_RE = re.compile(r"(password\s*[=:]\s*)(\S+)", re.IGNORECASE)
 
@@ -307,6 +318,10 @@ def main() -> int:
     steps: list[dict] = []
 
     bao2_cmd = [sys.executable, str(HERE / "fetch_bao2_wra.py")]
+    wra8_cmd = [
+        sys.executable, str(HERE / "fetch_wra_official_backfill.py"),
+        "--recent-days", "7", "--skip-audit",
+    ]
     oni_cmd = [sys.executable, str(HERE / "fetch_noaa_oni.py")]
     news_cmd = [sys.executable, str(HERE / "fetch_news_bulletins.py"), "--live"]
     water_cmd = [sys.executable, str(HERE / "fetch_nstc_water_usage.py")]
@@ -322,6 +337,7 @@ def main() -> int:
     ]
     if args.dry_run:
         bao2_cmd.append("--dry-run")
+        wra8_cmd.append("--dry-run")
         oni_cmd.append("--dry-run")
         news_cmd.append("--dry-run")
         water_cmd.append("--dry-run")
@@ -331,6 +347,7 @@ def main() -> int:
         matrix_cmd = [sys.executable, str(HERE / "score_matrix_5x5.py")]
 
     steps.append(run_step("fetch_bao2_wra", bao2_cmd))
+    steps.append(run_step("fetch_wra_8reservoirs", wra8_cmd))
     steps.append(run_step("fetch_noaa_oni", oni_cmd))
     steps.append(run_step("fetch_news_bulletins", news_cmd))
     steps.append(run_step("fetch_nstc_water_usage", water_cmd))
@@ -344,6 +361,13 @@ def main() -> int:
         steps.append(run_step("build_map_prototype", [sys.executable, str(MAP_SCRIPT)]))
         steps.append(run_step("build_dashboard", [sys.executable, str(DASHBOARD_SCRIPT)]))
         steps.append(run_step("build_3d_command_center", [sys.executable, str(COMMAND_CENTER_SCRIPT)]))
+
+    # 資料健康檢查（單一步驟失敗隔離，不中斷整條管線）
+    health_cmd = [sys.executable, str(HERE / "data_health_check.py"), "--quiet"]
+    if args.dry_run:
+        print(f"[data_health_check] --dry-run：略過健康檢查（指令：{' '.join(health_cmd)}）")
+    else:
+        steps.append(run_step("data_health_check", health_cmd))
 
     fetch_steps = [s for s in steps if s["step"] in FETCH_STEPS]
     fetch_failed = [s for s in fetch_steps if s["exit"] != 0]

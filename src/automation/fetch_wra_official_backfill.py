@@ -42,6 +42,8 @@ automation.wra_reservoir_official_backfill。
     python src/automation/fetch_wra_official_backfill.py --range 2014-01-01 2015-12-31
     python src/automation/fetch_wra_official_backfill.py --quarantine-dates --gap-2026
     python src/automation/fetch_wra_official_backfill.py --audit-only
+    python src/automation/fetch_wra_official_backfill.py --recent-days 7 --skip-audit
+    python src/automation/fetch_wra_official_backfill.py --recent-days 7 --dry-run
 """
 from __future__ import annotations
 
@@ -50,7 +52,9 @@ import csv
 import datetime as dt
 import json
 import math
+import os
 import random
+import re
 import subprocess
 import sys
 import time
@@ -106,7 +110,16 @@ HTTP_TIMEOUT = 60
 REASON_QUARANTINE = "quarantine_repair"
 REASON_GAP_2026 = "gap_2026"
 REASON_RANGE = "range_backfill"
-REASON_PRIORITY = {REASON_QUARANTINE: 0, REASON_GAP_2026: 1, REASON_RANGE: 2}
+REASON_RECENT_DAILY = "recent_daily"
+REASON_PRIORITY = {
+    REASON_QUARANTINE: 0,
+    REASON_GAP_2026: 1,
+    REASON_RANGE: 2,
+    REASON_RECENT_DAILY: 3,
+}
+
+TAIPEI_TZ = dt.timezone(dt.timedelta(hours=8))
+_SECRET_RE = re.compile(r"(password\s*[=:]\s*)(\S+)", re.IGNORECASE)
 
 GAP_2026_START = dt.date(2026, 4, 15)
 GAP_2026_END = dt.date(2026, 12, 26)
@@ -249,20 +262,60 @@ def decode_text(path: Path) -> str:
 
 
 # ---------------------------------------------------------------------------
-# DB 存取（純標準函式庫 + docker exec psql）
+# DB 存取（純標準函式庫 + psql 雙軌）
 # ---------------------------------------------------------------------------
-def run_psql(sql: str, timeout: int = 300) -> str:
-    cmd = [
+def _redact(text: str | None) -> str:
+    """遮蔽輸出中可能出現的密碼字樣，避免寫入 log / stdout。"""
+    if not text:
+        return ""
+    return _SECRET_RE.sub(r"\1***", str(text))
+
+
+def pg_config(env: dict | None = None) -> dict:
+    """讀取 psql 連線設定；未設定時退回本專案預設值。"""
+    env = os.environ if env is None else env
+    return {
+        "host": (env.get("PGHOST") or "").strip(),
+        "port": (env.get("PGPORT") or "").strip() or "5432",
+        "user": (env.get("PGUSER") or "").strip() or DB_USER,
+        "db": (env.get("PGDATABASE") or "").strip() or DB_NAME,
+    }
+
+
+def build_psql_command(env: dict | None = None) -> list[str]:
+    """依環境變數組出 psql 指令。
+
+    * PGHOST 非空（容器內）→ 本機 psql，沿用 PGPASSWORD 環境變數（絕不落到指令列、不印出）
+    * PGHOST 為空（宿主機）→ docker exec -i thesis-recovery-db-1 psql
+    """
+    cfg = pg_config(env)
+    if cfg["host"]:
+        return [
+            "psql",
+            "-h", cfg["host"],
+            "-p", cfg["port"],
+            "-U", cfg["user"],
+            "-d", cfg["db"],
+            "-v", "ON_ERROR_STOP=1",
+            "-t", "-A",
+        ]
+    return [
         "docker", "exec", "-i", CONTAINER,
         "psql", "-U", DB_USER, "-d", DB_NAME,
         "-v", "ON_ERROR_STOP=1", "-t", "-A",
     ]
+
+
+def run_psql(sql: str, timeout: int = 300) -> str:
+    cmd = build_psql_command()
     proc = subprocess.run(
         cmd, input=sql, text=True, encoding="utf-8",
         capture_output=True, timeout=timeout, check=False,
     )
     if proc.returncode != 0:
-        raise RuntimeError(f"psql failed (rc={proc.returncode}): {proc.stderr.strip()[:900]}")
+        raise RuntimeError(
+            f"psql failed (rc={proc.returncode}): {_redact(proc.stderr.strip())[:900]}"
+        )
     return proc.stdout.strip()
 
 
@@ -333,10 +386,13 @@ class CrawlState:
         }
 
 
-def fetch_pair(d1: dt.date, d2: dt.date, state: CrawlState) -> list[dict]:
-    """取回 (d1, d2) 兩日的 8 庫官方資料；raw 檔存在則直接續傳重用。"""
+def fetch_pair(d1: dt.date, d2: dt.date, state: CrawlState, force_refresh: bool = False) -> list[dict]:
+    """取回 (d1, d2) 兩日的 8 庫官方資料；raw 檔存在則直接續傳重用。
+
+    force_refresh=True 時忽略既有 raw 快取，強制重新 POST API（取得最新發布資料）。
+    """
     raw_path = RAW_DIR / f"{d1.isoformat()}_{d2.isoformat()}.json"
-    if raw_path.exists():
+    if raw_path.exists() and not force_refresh:
         try:
             cached = json.loads(raw_path.read_text(encoding="utf-8"))
             payload = cached.get("payload", cached) if isinstance(cached, dict) else cached
@@ -346,6 +402,8 @@ def fetch_pair(d1: dt.date, d2: dt.date, state: CrawlState) -> list[dict]:
             return rows
         except (OSError, ValueError) as exc:
             print(f"[wra] raw 檔毀損，將重新抓取：{raw_path.name} ({exc})", file=sys.stderr)
+    elif force_refresh:
+        print(f"[wra] 強制重抓 {d1} / {d2}（忽略既有 raw 快取，取最新發布資料）", file=sys.stderr)
 
     last_error = "unknown"
     for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -455,6 +513,28 @@ def parse_rows(rows: list[dict], date_reason: dict[str, str]) -> list[dict]:
 # ---------------------------------------------------------------------------
 # 寫入 DB（每 100 列一批；只寫新表）
 # ---------------------------------------------------------------------------
+def build_reason_case_sql() -> str:
+    """依 REASON_PRIORITY 產生 backfill_reason 的 CASE 運算式。
+
+    數字越小優先權越高；高優先權的既有 reason 不被較低優先權的來源覆蓋
+    （quarantine > gap_2026 > range_backfill > recent_daily）。
+    """
+    ordered = sorted(REASON_PRIORITY.items(), key=lambda kv: (kv[1], kv[0]))
+    clauses: list[str] = []
+    higher: list[str] = []
+    for reason, _prio in ordered:
+        cond = f"EXCLUDED.backfill_reason = {sql_lit(reason)}"
+        if higher:
+            not_in = ", ".join(sql_lit(h) for h in higher)
+            cond += (
+                f" AND ({TABLE_NAME}.backfill_reason IS NULL"
+                f" OR {TABLE_NAME}.backfill_reason NOT IN ({not_in}))"
+            )
+        clauses.append(f" WHEN {cond} THEN {sql_lit(reason)}")
+        higher.append(reason)
+    return "backfill_reason = CASE" + "".join(clauses) + f" ELSE {TABLE_NAME}.backfill_reason END"
+
+
 class DbWriter:
     def __init__(self) -> None:
         self.buffer: list[dict] = []
@@ -481,15 +561,7 @@ class DbWriter:
                 f"{num_lit(r['outflow_total'])}, {sql_lit(r['qc_flag'])}, {sql_lit(r['reason'])}, "
                 f"{sql_lit(SOURCE_LABEL)})"
             )
-        reason_case = (
-            "backfill_reason = CASE"
-            f" WHEN EXCLUDED.backfill_reason = '{REASON_QUARANTINE}' THEN '{REASON_QUARANTINE}'"
-            f" WHEN EXCLUDED.backfill_reason = '{REASON_GAP_2026}' AND {TABLE_NAME}.backfill_reason IS DISTINCT FROM "
-            f"'{REASON_QUARANTINE}' THEN '{REASON_GAP_2026}'"
-            f" WHEN EXCLUDED.backfill_reason = '{REASON_RANGE}' AND {TABLE_NAME}.backfill_reason NOT IN "
-            f"('{REASON_QUARANTINE}', '{REASON_GAP_2026}') THEN '{REASON_RANGE}'"
-            f" ELSE {TABLE_NAME}.backfill_reason END"
-        )
+        reason_case = build_reason_case_sql()
         sql = (
             "BEGIN;\n"
             f"INSERT INTO {TABLE_NAME} (obs_date, station_no, reservoir_id, reservoir_name, raw_obs_time, "
@@ -525,7 +597,7 @@ def record_crawl_run(rows_upserted: int, details: dict, status: str = "success")
             f"VALUES ({sql_lit(JOB_NAME)}, now(), {sql_lit(status)}, {int(rows_upserted)}, '{payload}'::jsonb);"
         )
     except Exception as exc:  # crawl_runs 非必要記錄，失敗不影響主流程
-        print(f"[wra] automation.crawl_runs 記錄失敗（不影響主流程）：{exc}", file=sys.stderr)
+        print(f"[wra] automation.crawl_runs 記錄失敗（不影響主流程）：{_redact(str(exc))}", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------
@@ -572,6 +644,28 @@ def select_range(start: str, end: str) -> dict[str, str]:
     while cur <= d2:
         out[cur.isoformat()] = REASON_RANGE
         cur += dt.timedelta(days=1)
+    return out
+
+
+def taipei_today() -> dt.date:
+    """回傳台北當下的日期；優先使用 zoneinfo（tzdata），無 tzdata 時退回固定 +08:00。"""
+    try:
+        from zoneinfo import ZoneInfo
+
+        return dt.datetime.now(ZoneInfo("Asia/Taipei")).date()
+    except Exception:  # noqa: BLE001 - 無 tzdata / 不支援 zoneinfo 時退回固定時區
+        return dt.datetime.now(TAIPEI_TZ).date()
+
+
+def select_recent_days(days: int, today: dt.date | None = None) -> dict[str, str]:
+    """選取台北當下最近 days 天（含今天）；reason 固定為 recent_daily。"""
+    n = int(days)
+    if n <= 0:
+        raise ValueError(f"recent_days 必須為正整數（收到 {days}）")
+    end = today or taipei_today()
+    out: dict[str, str] = {}
+    for i in range(n - 1, -1, -1):
+        out[(end - dt.timedelta(days=i)).isoformat()] = REASON_RECENT_DAILY
     return out
 
 
@@ -1008,6 +1102,14 @@ def main(argv: list[str] | None = None) -> int:
                         help="回補指定區間（YYYY-MM-DD ~ YYYY-MM-DD）逐日資料")
     parser.add_argument("--audit-only", action="store_true",
                         help="只重產 repair_audit_report.json，不抓網路")
+    parser.add_argument("--recent-days", type=int, default=None, metavar="N",
+                        help="選取台北當下最近 N 天（8 座水庫）自動更新並冪等 upsert")
+    parser.add_argument("--refresh-raw", action="store_true",
+                        help="忽略既有 raw 快取，強制重新 POST API（近期資料需取最新發布）")
+    parser.add_argument("--skip-audit", action="store_true",
+                        help="跳過重產整份 repair_audit_report.json（供每日排程快速執行）")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="僅印出目標日期與 API 配對數，不連網、不寫 DB")
     args = parser.parse_args(argv)
 
     if args.audit_only:
@@ -1018,7 +1120,8 @@ def main(argv: list[str] | None = None) -> int:
 
     selections: list[dict[str, str]] = []
     sel_info: dict = {}
-    if args.quarantine_dates or (not args.gap_2026 and not args.range):
+    recent_dates: set[str] = set()
+    if args.quarantine_dates or (not args.gap_2026 and not args.range and not args.recent_days):
         q_dates, q_info = select_quarantine_dates()
         selections.append(q_dates)
         sel_info["quarantine_dates"] = q_info
@@ -1035,10 +1138,21 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         selections.append(r)
         sel_info["range_backfill"] = {"start": min(r), "end": max(r), "days": len(r)}
+    if args.recent_days is not None:
+        try:
+            rc = select_recent_days(args.recent_days)
+        except ValueError as exc:
+            print(f"[wra] --recent-days 錯誤：{exc}", file=sys.stderr)
+            return 2
+        selections.append(rc)
+        recent_dates = set(rc.keys())
+        sel_info["recent_daily"] = {"days": len(rc), "start": min(rc), "end": max(rc),
+                                    "today": taipei_today().isoformat()}
 
     date_reason = merge_reasons(selections)
     if not date_reason:
-        print("[wra] 沒有任何日期被選取；請指定 --quarantine-dates / --gap-2026 / --range。", file=sys.stderr)
+        print("[wra] 沒有任何日期被選取；請指定 --quarantine-dates / --gap-2026 / --range / --recent-days。",
+              file=sys.stderr)
         return 2
 
     dates = sorted(dt.date.fromisoformat(d) for d in date_reason)
@@ -1046,12 +1160,20 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[wra] 目標日期 {len(dates)} 天 → {len(pairs)} 次 API 呼叫（每次回兩天 × 8 庫）")
     print(f"[wra] raw 存檔目錄：{RAW_DIR}")
 
+    if args.dry_run:
+        print("[wra] --dry-run：不連網、不寫 DB。以下為預計執行內容：")
+        for i, (d1, d2) in enumerate(pairs, start=1):
+            print(f"  [{i}/{len(pairs)}] POST {d1} ~ {d2}（8 庫）→ {TABLE_NAME}")
+        print(f"[wra] 目標日期（{len(dates)} 天）：{', '.join(d.isoformat() for d in dates)}")
+        return 0
+
     state = CrawlState()
     writer = DbWriter()
     run_psql(CREATE_TABLE_SQL)
 
     for idx, (d1, d2) in enumerate(pairs, start=1):
-        rows = fetch_pair(d1, d2, state)
+        force = bool(args.refresh_raw) or (d1.isoformat() in recent_dates) or (d2.isoformat() in recent_dates)
+        rows = fetch_pair(d1, d2, state, force_refresh=force)
         parsed = parse_rows(rows, date_reason)
         for r in parsed:
             writer.add(r)
@@ -1071,9 +1193,12 @@ def main(argv: list[str] | None = None) -> int:
     }
     record_crawl_run(writer.rows_written, crawl_info)
 
-    report = build_audit_report(crawl_info)
-    path = write_audit_report(report)
-    print(f"[wra] 稽核報告 → {path}")
+    if args.skip_audit:
+        print("[wra] --skip-audit：略過 repair_audit_report.json 重產。")
+    else:
+        report = build_audit_report(crawl_info)
+        path = write_audit_report(report)
+        print(f"[wra] 稽核報告 → {path}")
     return 0
 
 

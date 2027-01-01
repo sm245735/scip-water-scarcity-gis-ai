@@ -216,6 +216,12 @@ JOBS_HISTORY_FILE = REPO_ROOT / "data" / "automation" / "admin_jobs" / "jobs_his
 RECOVERY_MANIFEST = REPO_ROOT / "data" / "recovery" / "20260920" / "manifest.json"
 COMPLETED_FLAG_NAMES = ("recovery_baselines_v2/COMPLETED.flag", "recovery_lstm_v2/COMPLETED.flag")
 
+# 資料健康總覽（Batch 3B-1）：健康報告檔案與健檢腳本路徑
+DATA_HEALTH_REPORT_PATH = REPO_ROOT / "data" / "automation" / "health_check" / "latest_health_report.json"
+DATA_HEALTH_SCRIPT = REPO_ROOT / "src" / "automation" / "data_health_check.py"
+#: 避免同時併發觸發健檢（只允許單一 in-flight 執行）
+_DATA_HEALTH_LOCK = threading.Lock()
+
 DB_CONTAINER = "thesis-recovery-db-1"
 DB_USER = "thesis"
 DB_NAME = "thesis_recovery"
@@ -2637,6 +2643,11 @@ class AdminHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(200, build_models_payload())
             return
+        if path == "/api/data-health":
+            if self._require_permission("access_admin") is None:
+                return
+            self._send_json(200, load_data_health_report())
+            return
         if path in ("/api/admin/db/tables", "/api/admin/db/table"):
             if self._require_permission("access_admin") is None:
                 return
@@ -2989,6 +3000,33 @@ class AdminHandler(BaseHTTPRequestHandler):
                     target_type="job",
                     target_id=str(body.get("job_id") or ""),
                     detail={"action": action, "params": params},
+                )
+            self._send_json(status, body)
+            return
+
+        if path == "/api/data-health/run":
+            if self._require_permission("run_jobs") is None:
+                return
+            # 讀掉可能存在的請求主體，避免 keep-alive 殘留污染下一筆請求
+            try:
+                _dh_len = int(self.headers.get("Content-Length") or 0)
+                if 0 < _dh_len <= MAX_BODY_BYTES:
+                    self.rfile.read(_dh_len)
+            except Exception:
+                self.close_connection = True
+            status, body = run_data_health_check_sync()
+            if status == 200:
+                report = body.get("report")
+                report = report if isinstance(report, dict) else {}
+                counts = report.get("counts")
+                self._audit(
+                    "data_health_run",
+                    target_type="health_check",
+                    target_id="latest",
+                    detail={
+                        "overall_status": str(report.get("overall_status") or ""),
+                        "counts": counts if isinstance(counts, dict) else {},
+                    },
                 )
             self._send_json(status, body)
             return
@@ -3522,6 +3560,87 @@ def build_models_payload() -> dict[str, Any]:
     for row in rows:
         by_park.setdefault(str(row.get("park_id", "unknown")), []).append(row)
     return {"ok": True, "db_connected": True, "rows": rows, "by_park": by_park}
+
+
+# ---------------------------------------------------------------------------
+# 資料健康總覽（Batch 3B-1）
+# ---------------------------------------------------------------------------
+
+
+def load_data_health_report() -> dict[str, Any]:
+    """讀取最新資料健康報告。
+
+    回傳結構固定為 ``{"ok", "exists", "report"}``；報告不存在或無法解析時，
+    ``exists`` 為 ``False`` 且附帶可顯示的 ``message``。
+    """
+    missing_payload = {
+        "ok": True,
+        "exists": False,
+        "report": None,
+        "message": "尚未產生資料健康報告，請點擊「立即重新健檢」。",
+    }
+    try:
+        if not DATA_HEALTH_REPORT_PATH.is_file():
+            return missing_payload
+        raw = DATA_HEALTH_REPORT_PATH.read_text(encoding="utf-8")
+    except OSError:
+        return missing_payload
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return {
+            "ok": True,
+            "exists": False,
+            "report": None,
+            "message": "健康報告檔案無法解析，請重新執行健檢。",
+        }
+    return {"ok": True, "exists": True, "report": data}
+
+
+def run_data_health_check_sync(timeout: int = 120) -> tuple[int, dict[str, Any]]:
+    """同步執行資料健康檢查腳本，回傳 ``(http_status, payload)``。
+
+    安全邊界：以陣列形式呼叫 ``subprocess.run``（不使用 shell=True），擷取輸出
+    不回傳、不記錄任何環境變數或密碼；錯誤訊息一律使用固定文案。
+    """
+    if not _DATA_HEALTH_LOCK.acquire(blocking=False):
+        return (409, {"ok": False, "message": "資料健康檢查正在執行中，請稍候再試。"})
+    started = time.time()
+    try:
+        if not DATA_HEALTH_SCRIPT.is_file():
+            return (500, {"ok": False, "message": "健康檢查執行失敗。"})
+        try:
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    str(DATA_HEALTH_SCRIPT),
+                    "--quiet",
+                    "--output",
+                    str(DATA_HEALTH_REPORT_PATH),
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return (504, {"ok": False, "message": "健康檢查逾時，請稍候再試。"})
+        except Exception:
+            return (500, {"ok": False, "message": "健康檢查執行失敗。"})
+        if completed.returncode != 0:
+            return (500, {"ok": False, "message": "健康檢查執行失敗。"})
+    finally:
+        _DATA_HEALTH_LOCK.release()
+
+    duration = round(time.time() - started, 3)
+    result = load_data_health_report()
+    report = result.get("report")
+    if not result.get("exists") or report is None:
+        return (500, {"ok": False, "message": "健康檢查執行失敗。"})
+    return (200, {"ok": True, "exists": True, "report": report, "duration_sec": duration})
 
 
 # ---------------------------------------------------------------------------

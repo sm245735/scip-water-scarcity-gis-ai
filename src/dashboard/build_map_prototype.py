@@ -1231,6 +1231,87 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .admin-card .note { margin: 0 0 12px; }
   .admin-card-wide { margin-bottom: 16px; }
 
+  /* ---------- 資料健康總覽：紅綠燈面板（批次 3B-2 新增） ---------- */
+  .health-summary-bar { margin-bottom: 16px; }
+  .health-overall { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .health-overall-title { font-size: 13px; font-weight: 800; }
+  .health-overall-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .health-badge {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 78px; padding: 6px 16px; border-radius: 999px;
+    font-size: 13px; font-weight: 800; letter-spacing: .08em;
+    border: 1px solid transparent; white-space: nowrap;
+  }
+  .health-pass { background: #dcfce7; color: #166534; border-color: #16a34a; }
+  .health-warn { background: #fef9c3; color: #854d0e; border-color: #ca8a04; }
+  .health-fail { background: #fee2e2; color: #991b1b; border-color: #dc2626; }
+  .health-skip { background: #f1f5f9; color: #334155; border-color: #64748b; }
+  .health-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+  .health-kpi { background: #fff; border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .health-kpi-pass { border-left-color: #16a34a; }
+  .health-kpi-warn { border-left-color: #ca8a04; }
+  .health-kpi-fail { border-left-color: #dc2626; }
+  .health-kpi-total { border-left-color: #1d5b9b; }
+  .health-kpi-skip { border-left-color: #64748b; }
+  .health-kpi-label { display: block; font-size: 11.5px; color: var(--muted); }
+  .health-kpi-value { display: block; font-size: 22px; font-weight: 800; margin-top: 2px; line-height: 1.2; }
+  .health-meta-row { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: 14px; padding-top: 10px; border-top: 1px dashed var(--line); }
+  .health-meta-label { font-size: 11px; color: var(--muted); margin-right: 6px; }
+  .health-meta-value { font-size: 12.5px; font-weight: 700; }
+  .health-warn-summary {
+    margin-top: 12px; padding: 9px 12px; border-radius: 8px;
+    background: #fffbeb; border: 1px solid #fde68a; color: #854d0e;
+    font-size: 12.5px; line-height: 1.6;
+  }
+  .health-warn-summary[hidden] { display: none; }
+  .health-skip-note { margin-top: 9px; font-size: 11.5px; color: var(--muted); line-height: 1.55; }
+  .health-skip-note[hidden] { display: none; }
+  .health-dims-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(228px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .health-dim-card {
+    width: 100%; text-align: left; font: inherit; cursor: pointer;
+    background: #fff; border: 1px solid var(--line); border-left: 4px solid var(--line);
+    border-radius: 10px; padding: 12px 14px; color: inherit;
+  }
+  .health-dim-card:hover { box-shadow: 0 2px 10px rgba(8, 29, 54, .10); }
+  .health-dim-card:focus-visible { outline: 2px solid #1d5b9b; outline-offset: 2px; }
+  .health-dim-card.is-pass { border-left-color: #16a34a; }
+  .health-dim-card.is-warn { border-left-color: #ca8a04; }
+  .health-dim-card.is-fail { border-left-color: #dc2626; }
+  .health-dim-card.is-skip { border-left-color: #64748b; }
+  .health-dim-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .health-dim-code { font-size: 11px; font-weight: 800; letter-spacing: .08em; color: var(--muted); }
+  .health-dim-title { font-size: 13.5px; font-weight: 700; margin: 6px 0 8px; line-height: 1.45; }
+  .health-dim-counts { font-size: 12px; color: var(--muted); }
+  /* 維度卡片：標題與統計明確分成兩行（避免黏成同一行） */
+  .health-dim-card .health-dim-title { display: block; margin: 6px 0 0; }
+  .health-dim-card .health-dim-counts { display: block; margin-top: 6px; font-size: 12.5px; color: #475569; }
+  .health-details { margin-bottom: 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; overflow: hidden; }
+  .health-details > summary {
+    list-style: none; cursor: pointer; padding: 10px 14px; font-size: 13px; font-weight: 700;
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  }
+  .health-details > summary::-webkit-details-marker { display: none; }
+  .health-details > summary::before { content: "▸"; color: var(--muted); font-size: 11px; }
+  .health-details[open] > summary::before { content: "▾"; }
+  .health-details-body { padding: 0 14px 12px; }
+  .health-details-note { font-size: 11.5px; color: var(--muted); margin: 0 0 8px; }
+  .health-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  .admin-table.health-table { min-width: 620px; }
+  .health-table th, .health-table td { padding: 7px 9px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  .health-table th { background: #f8fafc; font-weight: 700; color: var(--ink); white-space: nowrap; }
+  .admin-table.health-table th { font-size: 12.5px; }
+  .admin-table.health-table td { font-size: 13.5px; line-height: 1.5; }
+  .health-fix-cell { background: #fffbeb; }
+  .health-fix-cell.is-fail { background: #fef2f2; }
+  .health-id-cell { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; color: #64748b; white-space: nowrap; }
+  .health-empty { font-size: 12px; color: var(--muted); padding: 10px 0; }
+  @media (max-width: 720px) {
+    .health-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .health-dims-grid { grid-template-columns: minmax(0, 1fr); }
+    .health-summary-bar { padding: 14px 13px 16px; }
+    .health-meta-row { gap: 6px 14px; }
+  }
+
   /* ---------- 水情與氣象新聞頁面（乾淨報紙風卡片；批次 3 新增） ---------- */
   .news-filter-row { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; }
   .news-filter-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -1923,6 +2004,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <button type="button" class="sb-item" data-view="admin-ops"><span class="sb-ico">⚙️</span><span class="sb-label">資料管線與稽核</span></button>
         <button type="button" class="sb-item" data-view="admin-users" id="sb-item-users" hidden><span class="sb-ico">👥</span><span class="sb-label">使用者管理</span></button>
         <button type="button" class="sb-item" data-view="admin-db"><span class="sb-ico">🗄️</span><span class="sb-label">資料表瀏覽</span></button>
+        <button type="button" class="sb-item" data-view="admin-health"><span class="sb-ico">🩺</span><span class="sb-label">資料健康總覽</span></button>
       </div>
 
       <div class="sb-group-title">深度分析</div>
@@ -2490,6 +2572,49 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
             <button type="button" class="btn-secondary" id="db-next">下一頁 →</button>
           </div>
         </div>
+      </div>
+      <div class="view-pane admin-page" id="view-admin-health" hidden>
+        <div class="admin-head">
+          <div>
+            <h2>🩺 資料健康總覽</h2>
+            <p class="admin-sub">7 大維度 × 32 項自動化品質體檢（紅綠燈即時監控，每晚 22:30 隨排程自動更新）</p>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn-primary" id="btn-run-health">🔄 立即重新健檢</button>
+            <button type="button" class="btn-secondary" id="btn-refresh-health">↻ 載入最新報告</button>
+          </div>
+        </div>
+
+        <div class="msg-box" id="health-msg"></div>
+        <div class="offline-note" id="health-offline-note">離線預覽模式無法載入資料健康報告，請開啟 Docker 後台後再試。</div>
+
+        <div class="admin-card admin-card-wide health-summary-bar" id="health-summary-bar">
+          <div class="health-overall">
+            <span class="health-badge health-skip" id="health-overall-badge">—</span>
+            <div>
+              <div class="health-overall-title" id="health-overall-title">整體健康狀態</div>
+              <div class="health-overall-sub" id="health-overall-sub">尚未載入健檢報告</div>
+            </div>
+          </div>
+          <div class="health-kpis">
+            <div class="health-kpi health-kpi-pass"><span class="health-kpi-label">通過 (PASS)</span><span class="health-kpi-value" id="health-count-pass">—</span></div>
+            <div class="health-kpi health-kpi-warn"><span class="health-kpi-label">警告 (WARN)</span><span class="health-kpi-value" id="health-count-warn">—</span></div>
+            <div class="health-kpi health-kpi-fail"><span class="health-kpi-label">異常 (FAIL)</span><span class="health-kpi-value" id="health-count-fail">—</span></div>
+            <div class="health-kpi health-kpi-total"><span class="health-kpi-label">總檢查數</span><span class="health-kpi-value" id="health-count-total">—</span></div>
+            <div class="health-kpi health-kpi-skip"><span class="health-kpi-label">略過 (SKIP)</span><span class="health-kpi-value" id="health-count-skip">—</span></div>
+          </div>
+          <div class="health-meta-row">
+            <div><span class="health-meta-label">最後健檢時間</span><span class="health-meta-value" id="health-checked-at">—</span></div>
+            <div><span class="health-meta-label">執行環境</span><span class="health-meta-value" id="health-runtime-env">—</span></div>
+            <div><span class="health-meta-label">檢查執行耗時</span><span class="health-meta-value" id="health-duration">—</span></div>
+          </div>
+          <div class="health-warn-summary" id="health-warn-summary" hidden></div>
+          <div class="health-skip-note" id="health-skip-note" hidden></div>
+        </div>
+
+        <div class="health-dims-grid" id="health-dimensions-grid"></div>
+
+        <div id="health-details-list"></div>
       </div>
     </div><!-- /.view-stage -->
   </div><!-- /.shell -->
@@ -4828,11 +4953,11 @@ function bind3DControls() {
   /* 重新載入 3D 按鈕已移除，此處保留函式以維持既有呼叫端相容性。 */
 }
 function switchAdminView(view) {
-  const target = (view === 'admin-models' || view === 'admin-ops' || view === 'admin-db' || view === 'news' || view === '3d') ? view : '3d';
+  const target = (view === 'admin-models' || view === 'admin-ops' || view === 'admin-db' || view === 'admin-health' || view === 'news' || view === '3d') ? view : '3d';
   const prev = currentAdminView;
   if (prev === '3d' && target !== '3d') pause3D();
   currentAdminView = target;
-  ['map', 'admin-models', 'admin-ops', 'admin-db', 'news', '3d'].forEach(function (v) {
+  ['map', 'admin-models', 'admin-ops', 'admin-db', 'admin-health', 'news', '3d'].forEach(function (v) {
     adminSetHidden(adminById('view-' + v), v !== target);
   });
   adminByAll('.sb-item[data-view]').forEach(function (btn) {
@@ -4852,6 +4977,11 @@ function switchAdminView(view) {
   if (target === 'admin-db') {
     if (backendOnline) loadDbBrowserTables();
     else showDbOfflineNotice();
+    return;
+  }
+  if (target === 'admin-health') {
+    if (backendOnline) loadDataHealth();
+    else showHealthOfflineNotice();
     return;
   }
   if (backendOnline) {
@@ -5649,7 +5779,7 @@ function userById(userId) {
 const _switchAdminViewBase = switchAdminView;
 switchAdminView = function (view) {
   /* 'news' 與 '3d' 為一般使用者亦可使用的公開視圖，不列入 admin-only 判定 */
-  const isAdminView = (view === 'admin-models' || view === 'admin-ops' || view === 'admin-users' || view === 'admin-db');
+  const isAdminView = (view === 'admin-models' || view === 'admin-ops' || view === 'admin-users' || view === 'admin-db' || view === 'admin-health');
   if (isHttpOrigin && currentUser && String(currentUser.role || '').toLowerCase() !== 'admin' && isAdminView) {
     return _switchAdminViewBase('map');
   }
@@ -5661,7 +5791,7 @@ function showAdminUsersView() {
   const prev = currentAdminView;
   if (prev === '3d') pause3D();
   currentAdminView = 'admin-users';
-  ['map', 'admin-models', 'admin-ops', 'admin-db', 'news', '3d'].forEach(function (v) {
+  ['map', 'admin-models', 'admin-ops', 'admin-db', 'admin-health', 'news', '3d'].forEach(function (v) {
     adminSetHidden(adminById('view-' + v), true);
   });
   adminSetHidden(adminById('view-admin-users'), false);
@@ -5738,6 +5868,7 @@ function applyRolePermissions(user) {
     if (admSec) { admSec.hidden = true; admSec.style.display = 'none'; }
     if (sbUsers) { sbUsers.hidden = true; sbUsers.style.display = 'none'; }
     adminSetHidden(adminById('view-admin-db'), true);
+    adminSetHidden(adminById('view-admin-health'), true);
     const rb = adminById('btn-start-retrain');
     if (rb) { rb.disabled = true; rb.setAttribute('aria-disabled', 'true'); }
     adminByAll('[data-ops-action]').forEach(function (btn) {
@@ -5745,6 +5876,434 @@ function applyRolePermissions(user) {
     });
     if (currentAdminView !== 'map' && currentAdminView !== 'news' && currentAdminView !== '3d') switchAdminView('map');
   }
+}
+
+/* ---------- 資料健康總覽（批次 3B-2：7 維度 × 32 項紅綠燈品質體檢） ---------- */
+const HEALTH_DIM_TITLES = {
+  D1: '新鮮度與排程連動',
+  D2: '時間軸缺洞與覆蓋率（2016–2026）',
+  D3: '物理邊界與缺測碼洩漏',
+  D4: '跨來源交叉對帳',
+  D5: '文本品質與防未來洩漏',
+  D6: '設定檔、DB、GIS 與模型一致性',
+  D7: '保護區與可重現性'
+};
+const HEALTH_STATUS_META = {
+  PASS: { cls: 'health-pass', card: 'is-pass', label: 'PASS' },
+  WARN: { cls: 'health-warn', card: 'is-warn', label: 'WARN' },
+  FAIL: { cls: 'health-fail', card: 'is-fail', label: 'FAIL' },
+  SKIP: { cls: 'health-skip', card: 'is-skip', label: 'SKIP' }
+};
+function healthMeta(status) {
+  const key = String(status || '').toUpperCase();
+  return HEALTH_STATUS_META[key] || HEALTH_STATUS_META.SKIP;
+}
+function healthBadge(status) {
+  const m = healthMeta(status);
+  return '<span class="health-badge ' + m.cls + '">' + escHtml(m.label) + '</span>';
+}
+function healthChip(status) {
+  const m = healthMeta(status);
+  return '<span class="health-status-chip ' + m.cls + '">' + escHtml(m.label) + '</span>';
+}
+function healthInt(v) {
+  const n = Number(v);
+  return isFinite(n) ? n : 0;
+}
+function healthSetText(id, value) {
+  const n = adminById(id);
+  if (!n) return;
+  n.textContent = (value === null || value === undefined || value === '') ? '—' : String(value);
+}
+function healthCountsOf(dim, rows) {
+  if (dim && dim.counts && typeof dim.counts === 'object') {
+    const d = dim.counts;
+    return {
+      total: healthInt(d.total),
+      pass: healthInt(d.pass),
+      warn: healthInt(d.warn),
+      fail: healthInt(d.fail),
+      skip: healthInt(d.skip)
+    };
+  }
+  const c = { total: 0, pass: 0, warn: 0, fail: 0, skip: 0 };
+  (rows || []).forEach(function (x) {
+    const s = String(x.status || 'SKIP').toUpperCase();
+    c.total += 1;
+    if (s === 'PASS') c.pass += 1;
+    else if (s === 'WARN') c.warn += 1;
+    else if (s === 'FAIL') c.fail += 1;
+    else c.skip += 1;
+  });
+  return c;
+}
+function healthCountText(counts) {
+  const c = counts || {};
+  const total = healthInt(c.total);
+  const pass = healthInt(c.pass);
+  const parts = [pass + '/' + total + ' PASS'];
+  if (healthInt(c.warn)) parts.push(healthInt(c.warn) + ' WARN');
+  if (healthInt(c.fail)) parts.push(healthInt(c.fail) + ' FAIL');
+  if (healthInt(c.skip)) parts.push(healthInt(c.skip) + ' SKIP');
+  return parts.join(' • ');
+}
+function healthRuntimeLabel(env) {
+  const k = String(env || '').toLowerCase();
+  if (k === 'docker') return 'Docker 容器';
+  if (k === 'host') return '主機直跑（host）';
+  return env || '—';
+}
+
+function healthDimRowsOf(rep, dim) {
+  const checks = (rep && Array.isArray(rep.checks)) ? rep.checks : [];
+  const id = String((dim && dim.id) || '');
+  if (dim && Array.isArray(dim.checks) && dim.checks.length) return dim.checks;
+  return checks.filter(function (c) { return String(c.dimension) === id; });
+}
+/* 彙總層級的 PASS / WARN / FAIL / SKIP 統計；確保加總嚴格等於總檢查數 */
+function healthSummaryCounts(rep) {
+  const r = rep || {};
+  const raw = (r.counts && typeof r.counts === 'object') ? r.counts : {};
+  const c = {
+    total: healthInt(raw.total),
+    pass: healthInt(raw.pass),
+    warn: healthInt(raw.warn),
+    fail: healthInt(raw.fail),
+    skip: healthInt(raw.skip)
+  };
+  if (c.total <= 0 || (c.pass + c.warn + c.fail + c.skip) !== c.total) {
+    const dims = Array.isArray(r.dimensions) ? r.dimensions : [];
+    const checks = Array.isArray(r.checks) ? r.checks : [];
+    const buckets = [];
+    if (dims.length) {
+      dims.forEach(function (d) { buckets.push(healthCountsOf(d, healthDimRowsOf(r, d))); });
+    } else if (checks.length) {
+      buckets.push(healthCountsOf(null, checks));
+    }
+    const acc = { total: 0, pass: 0, warn: 0, fail: 0, skip: 0 };
+    buckets.forEach(function (dc) {
+      acc.total += healthInt(dc.total);
+      acc.pass += healthInt(dc.pass);
+      acc.warn += healthInt(dc.warn);
+      acc.fail += healthInt(dc.fail);
+      acc.skip += healthInt(dc.skip);
+    });
+    if (acc.total > 0) {
+      c.total = acc.total;
+      c.pass = acc.pass;
+      c.warn = acc.warn;
+      c.fail = acc.fail;
+      c.skip = acc.skip;
+    }
+  }
+  /* 最後保險：四類加總必須等於總檢查數，差額一律歸入 SKIP */
+  if (c.total > 0 && (c.pass + c.warn + c.fail + c.skip) !== c.total) {
+    const diff = c.total - c.pass - c.warn - c.fail;
+    c.skip = diff > 0 ? diff : 0;
+  }
+  return c;
+}
+function healthDimShortTitle(dim) {
+  const id = String((dim && dim.id) || '');
+  const raw = (dim && dim.title) || HEALTH_DIM_TITLES[id] || id || '未命名維度';
+  return String(raw).replace(/（[^）]*）\s*$/, '').trim() || '未命名維度';
+}
+/* P2-3：警告 / 異常的白話摘要（列出涉入的維度名稱） */
+function renderHealthWarnSummary(rep, counts) {
+  const box = adminById('health-warn-summary');
+  if (!box) return;
+  const warn = healthInt(counts.warn);
+  const fail = healthInt(counts.fail);
+  if (!warn && !fail) { box.hidden = true; box.textContent = ''; return; }
+  const dims = Array.isArray(rep.dimensions) ? rep.dimensions : [];
+  const names = [];
+  dims.forEach(function (d) {
+    const dc = healthCountsOf(d, healthDimRowsOf(rep, d));
+    if (!healthInt(dc.warn) && !healthInt(dc.fail)) return;
+    const title = healthDimShortTitle(d);
+    names.push(String(d.id || '') === 'D4' ? title + '（多為已查證之官方限制或跨來源口徑差異）' : title);
+  });
+  const head = fail ? '異常與警告分布於：' : '警告分布於：';
+  box.textContent = names.length
+    ? head + names.join('、') + '。'
+    : head + warn + ' 項警告、' + fail + ' 項異常，請展開下方維度明細檢視細節。';
+  box.hidden = false;
+}
+/* P1-1：略過項的白話說明 */
+function renderHealthSkipNote(rep, counts) {
+  const box = adminById('health-skip-note');
+  if (!box) return;
+  if (!healthInt(counts.skip)) { box.hidden = true; box.textContent = ''; return; }
+  const checks = (rep && Array.isArray(rep.checks)) ? rep.checks : [];
+  const isApiLiveSkip = checks.some(function (c) {
+    return String(c.id || '') === 'd6_api_live_health' && String(c.status || '').toUpperCase() === 'SKIP';
+  });
+  box.textContent = isApiLiveSkip
+    ? '略過項為排程內部執行時未啟用的選填即時 API 檢查。'
+    : '略過項代表該執行環境未啟用的選填檢查。';
+  box.hidden = false;
+}
+function renderHealthSummary(report) {
+  const rep = report || {};
+  const status = String(rep.overall_status || 'SKIP').toUpperCase();
+  const m = healthMeta(status);
+  const badge = adminById('health-overall-badge');
+  if (badge) { badge.className = 'health-badge ' + m.cls; badge.textContent = m.label; }
+  const counts = healthSummaryCounts(rep);
+  healthSetText('health-count-pass', healthInt(counts.pass));
+  healthSetText('health-count-warn', healthInt(counts.warn));
+  healthSetText('health-count-fail', healthInt(counts.fail));
+  healthSetText('health-count-total', healthInt(counts.total));
+  healthSetText('health-count-skip', healthInt(counts.skip));
+  healthSetText('health-checked-at', rep.checked_at_taipei || '—');
+  healthSetText('health-runtime-env', healthRuntimeLabel(rep.runtime_env));
+  const durNum = Number(rep.duration_sec);
+  const dur = (rep.duration_sec === null || rep.duration_sec === undefined || !isFinite(durNum))
+    ? '—' : (durNum.toFixed(2) + ' 秒');
+  healthSetText('health-duration', dur);
+  const sub = adminById('health-overall-sub');
+  if (sub) {
+    sub.textContent = '共 ' + healthInt(counts.total) + ' 項檢查：PASS ' + healthInt(counts.pass) +
+      '／WARN ' + healthInt(counts.warn) + '／FAIL ' + healthInt(counts.fail) +
+      '／SKIP ' + healthInt(counts.skip);
+  }
+  renderHealthWarnSummary(rep, counts);
+  renderHealthSkipNote(rep, counts);
+  const title = adminById('health-overall-title');
+  if (title) {
+    title.textContent = status === 'PASS' ? '整體健康狀態：全數通過' :
+      status === 'WARN' ? '整體健康狀態：部分異常需關注' :
+      status === 'FAIL' ? '整體健康狀態：存在阻斷性異常' : '整體健康狀態：尚未取得資料';
+  }
+}
+function renderHealthDimensionCard(dim, rows) {
+  const id = String(dim.id || '');
+  const title = dim.title || HEALTH_DIM_TITLES[id] || id || '未命名維度';
+  const status = String(dim.status || 'SKIP').toUpperCase();
+  const m = healthMeta(status);
+  const counts = healthCountsOf(dim, rows);
+  return '<button type="button" class="health-dim-card ' + m.card + '" data-health-dim="' + escHtml(id) + '"' +
+    ' aria-label="檢視 ' + escHtml(title) + ' 明細">' +
+    '<span class="health-dim-top"><span class="health-dim-code">' + escHtml(id) + '</span>' + healthBadge(status) + '</span>' +
+    '<span class="health-dim-title">' + escHtml(title) + '</span>' +
+    '<span class="health-dim-counts">' + escHtml(healthCountText(counts)) + '</span>' +
+    '</button>';
+}
+function renderHealthCheckTable(rows) {
+  if (!rows || !rows.length) return '<p class="health-empty">此維度沒有檢查項目。</p>';
+  let html = '<div class="admin-table-wrap"><table class="admin-table health-table"><thead><tr>' +
+    '<th>狀態</th><th>檢查項目</th><th>結果摘要</th><th>處置建議</th></tr></thead><tbody>';
+  rows.forEach(function (c) {
+    const status = String(c.status || 'SKIP').toUpperCase();
+    const fixCls = status === 'FAIL' ? 'health-fix-cell is-fail' : (status === 'WARN' ? 'health-fix-cell' : '');
+    const fix = c.actionable_fix ? escHtml(c.actionable_fix) : '—';
+    html += '<tr>' +
+      '<td>' + healthChip(status) + '</td>' +
+      '<td><strong>' + escHtml(c.title || '未命名檢查') + '</strong><br><span class="health-id-cell">' + escHtml(c.id || '') + '</span></td>' +
+      '<td>' + escHtml(c.summary || '—') + '</td>' +
+      '<td class="' + fixCls + '">' + fix + '</td>' +
+      '</tr>';
+  });
+  html += '</tbody></table></div>';
+  return html;
+}
+function renderHealthReservoirDetails(rep) {
+  const data = (rep && rep.reservoir_freshness_summary) || null;
+  let rows = '';
+  let n = 0;
+  if (data && typeof data === 'object') {
+    Object.keys(data).forEach(function (key) {
+      const r = data[key] || {};
+      n += 1;
+      const age = (r.age_days === null || r.age_days === undefined) ? '—' : (r.age_days + ' 天');
+      rows += '<tr>' +
+        '<td class="health-id-cell">水庫 #' + escHtml(key) + '</td>' +
+        '<td>' + escHtml(r.latest || '—') + '</td>' +
+        '<td>' + escHtml(age) + '</td>' +
+        '<td>' + healthChip(r.status || 'SKIP') + '</td>' +
+        '</tr>';
+    });
+  }
+  const body = rows
+    ? '<div class="admin-table-wrap"><table class="admin-table health-table"><thead><tr><th>水庫</th><th>最新觀測日</th><th>資料天齡</th><th>狀態</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+    : '<p class="health-empty">報告未提供水庫新鮮度摘要。</p>';
+  return '<details class="health-details"><summary><span class="health-dim-code">水庫</span>' +
+    '<span class="health-dim-title" style="margin:0">8 座關鍵水庫最新觀測日</span>' +
+    '<span class="health-dim-counts">' + (n ? n + ' 座' : '無資料') + '</span></summary>' +
+    '<div class="health-details-body">' + body + '</div></details>';
+}
+function renderHealthStationDetails(rep) {
+  const data = (rep && rep.station_coverage_summary) || null;
+  let rows = '';
+  let n = 0;
+  if (data && typeof data === 'object') {
+    Object.keys(data).forEach(function (key) {
+      const s = data[key] || {};
+      n += 1;
+      const missing = Array.isArray(s.missing_months) ? s.missing_months.length : 0;
+      const total = (s.total === null || s.total === undefined) ? '—' : String(s.total);
+      rows += '<tr>' +
+        '<td class="health-id-cell">' + escHtml(key) + '</td>' +
+        '<td>' + escHtml(s.latest || '—') + '</td>' +
+        '<td>' + escHtml(total) + '</td>' +
+        '<td>' + escHtml(String(missing)) + '</td>' +
+        '</tr>';
+    });
+  }
+  const body = rows
+    ? '<div class="admin-table-wrap"><table class="admin-table health-table"><thead><tr><th>測站</th><th>最新資料月</th><th>總筆數</th><th>缺漏月數</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+    : '<p class="health-empty">報告未提供測站覆蓋摘要。</p>';
+  return '<details class="health-details"><summary><span class="health-dim-code">測站</span>' +
+    '<span class="health-dim-title" style="margin:0">23 座集水區測站覆蓋摘要</span>' +
+    '<span class="health-dim-counts">' + (n ? n + ' 座' : '無資料') + '</span></summary>' +
+    '<div class="health-details-body">' + body + '</div></details>';
+}
+function renderHealthDetailsList(rep) {
+  const wrap = adminById('health-details-list');
+  if (!wrap) return;
+  const dims = Array.isArray(rep.dimensions) ? rep.dimensions : [];
+  const allChecks = Array.isArray(rep.checks) ? rep.checks : [];
+  let html = '';
+  if (!dims.length) {
+    html = '<div class="admin-card admin-card-wide"><p class="health-empty">報告未提供維度明細。</p></div>';
+  }
+  dims.forEach(function (dim) {
+    const id = String(dim.id || '');
+    const title = dim.title || HEALTH_DIM_TITLES[id] || id || '未命名維度';
+    const status = String(dim.status || 'SKIP').toUpperCase();
+    const rows = (Array.isArray(dim.checks) && dim.checks.length)
+      ? dim.checks : allChecks.filter(function (c) { return String(c.dimension) === id; });
+    const counts = healthCountsOf(dim, rows);
+    const open = (status === 'WARN' || status === 'FAIL') ? ' open' : '';
+    html += '<details class="health-details" id="health-detail-' + escHtml(id) + '"' + open + '>' +
+      '<summary><span class="health-dim-code">' + escHtml(id) + '</span>' + healthBadge(status) +
+      '<span class="health-dim-title" style="margin:0">' + escHtml(title) + '</span>' +
+      '<span class="health-dim-counts">' + escHtml(healthCountText(counts)) + '</span></summary>' +
+      '<div class="health-details-body">' + renderHealthCheckTable(rows) + '</div></details>';
+  });
+  html += renderHealthReservoirDetails(rep);
+  html += renderHealthStationDetails(rep);
+  wrap.innerHTML = html;
+}
+function renderDataHealth(report) {
+  const rep = report || {};
+  renderHealthSummary(rep);
+  const grid = adminById('health-dimensions-grid');
+  if (grid) {
+    const dims = Array.isArray(rep.dimensions) ? rep.dimensions : [];
+    const checks = Array.isArray(rep.checks) ? rep.checks : [];
+    grid.innerHTML = dims.length
+      ? dims.map(function (d) {
+          const rows = (Array.isArray(d.checks) && d.checks.length) ? d.checks : checks.filter(function (c) { return String(c.dimension) === String(d.id); });
+          return renderHealthDimensionCard(d, rows);
+        }).join('')
+      : '<p class="health-empty">報告未提供維度資料。</p>';
+  }
+  renderHealthDetailsList(rep);
+}
+function renderHealthEmptyState() {
+  const badge = adminById('health-overall-badge');
+  if (badge) { badge.className = 'health-badge health-skip'; badge.textContent = '—'; }
+  healthSetText('health-count-pass', '—');
+  healthSetText('health-count-warn', '—');
+  healthSetText('health-count-fail', '—');
+  healthSetText('health-count-total', '—');
+  healthSetText('health-count-skip', '—');
+  healthSetText('health-checked-at', '—');
+  healthSetText('health-runtime-env', '—');
+  healthSetText('health-duration', '—');
+  const warnBox = adminById('health-warn-summary');
+  if (warnBox) { warnBox.hidden = true; warnBox.textContent = ''; }
+  const skipBox = adminById('health-skip-note');
+  if (skipBox) { skipBox.hidden = true; skipBox.textContent = ''; }
+  const sub = adminById('health-overall-sub');
+  if (sub) sub.textContent = '尚未載入健檢報告';
+  const title = adminById('health-overall-title');
+  if (title) title.textContent = '整體健康狀態';
+  const grid = adminById('health-dimensions-grid');
+  if (grid) grid.innerHTML = '<p class="health-empty">尚無維度資料。</p>';
+  const list = adminById('health-details-list');
+  if (list) list.innerHTML = '';
+}
+function showHealthOfflineNotice() {
+  bindDataHealthControls();
+  const offline = adminById('health-offline-note');
+  if (offline) adminSetHidden(offline, false);
+  renderHealthEmptyState();
+  setMsgBox('health-msg', '⚠ 目前為離線預覽模式，無法載入資料健康報告；請啟動 Docker 後台後再試。', 'error');
+}
+async function loadDataHealth() {
+  bindDataHealthControls();
+  const offline = adminById('health-offline-note');
+  if (offline) adminSetHidden(offline, true);
+  if (!backendOnline || !isHttpOrigin) { showHealthOfflineNotice(); return; }
+  setMsgBox('health-msg', '⏳ 載入最新資料健康報告…', '');
+  try {
+    const r = await apiRequest('/api/data-health');
+    if (!r.ok) {
+      setMsgBox('health-msg', '⚠ 載入資料健康報告失敗（HTTP ' + escHtml(r.status) + '），請稍後再試。', 'error');
+      return;
+    }
+    const data = r.data || {};
+    if (data.exists === false || !data.report) {
+      renderHealthEmptyState();
+      setMsgBox('health-msg', 'ℹ ' + escHtml(data.message || '尚未產生資料健康報告，請點擊「立即重新健檢」。'), 'error');
+      return;
+    }
+    renderDataHealth(data.report);
+    setMsgBox('health-msg', '✅ 已載入最新資料健康報告。', 'ok');
+  } catch (e) {
+    setMsgBox('health-msg', '⚠ 載入資料健康報告時發生錯誤，請稍後再試。', 'error');
+  }
+}
+async function runDataHealth() {
+  bindDataHealthControls();
+  const btn = adminById('btn-run-health');
+  if (btn) { btn.disabled = true; btn.textContent = '健檢執行中…'; }
+  setMsgBox('health-msg', '⏳ 健檢執行中（約需 30–120 秒，請勿關閉頁面）…', '');
+  try {
+    const r = await apiRequest('/api/data-health/run', { method: 'POST' });
+    if (r.ok && r.data && r.data.ok) {
+      if (r.data.report) renderDataHealth(r.data.report);
+      const durNum = Number(r.data.duration_sec);
+      const dur = (r.data.duration_sec === null || r.data.duration_sec === undefined || !isFinite(durNum))
+        ? '—' : durNum.toFixed(2);
+      setMsgBox('health-msg', '✅ 健檢執行完成，結果已更新（操作總耗時 ' + escHtml(dur) + ' 秒，含程序啟動與寫檔）。', 'ok');
+    } else {
+      const raw = (r.data && r.data.message) ? r.data.message : '健康檢查執行失敗，請稍後再試。';
+      let friendly = raw;
+      if (r.status === 409) friendly = '健檢已在執行中，請稍候再試。';
+      else if (r.status === 504) friendly = '健檢逾時，請稍候再試。';
+      else if (r.status === 403) friendly = '權限不足，僅管理人員可執行健檢。';
+      else if (r.status === 500) friendly = '健檢執行失敗，請確認後台服務與資料庫狀態。';
+      setMsgBox('health-msg', '⚠ ' + escHtml(friendly), 'error');
+    }
+  } catch (e) {
+    setMsgBox('health-msg', '⚠ 健檢執行失敗，請確認後台服務是否運作。', 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🔄 立即重新健檢'; }
+  }
+}
+let _healthControlsBound = false;
+function bindDataHealthControls() {
+  if (_healthControlsBound) return;
+  const run = adminById('btn-run-health');
+  if (run) run.addEventListener('click', function () { runDataHealth(); });
+  const refresh = adminById('btn-refresh-health');
+  if (refresh) refresh.addEventListener('click', function () { loadDataHealth(); });
+  const grid = adminById('health-dimensions-grid');
+  if (grid) {
+    grid.addEventListener('click', function (ev) {
+      const t = ev.target;
+      const card = (t && t.closest) ? t.closest('[data-health-dim]') : null;
+      if (!card) return;
+      const det = adminById('health-detail-' + card.getAttribute('data-health-dim'));
+      if (!det) return;
+      det.open = true;
+      try { det.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) { det.scrollIntoView(); }
+    });
+  }
+  _healthControlsBound = true;
 }
 
 /* ---------- 使用者列表 / 稽核紀錄 ---------- */
