@@ -11,7 +11,7 @@ PostgreSQL 的 `automation.weather_daily`（source='codis_api_report_month_20261
 設計重點
 --------
 1. 原始 JSON 落地到 data/automation/codis_all39_<RUN_ID>/raw/<stno>/<YYYYMM>.json，
-   存在且非空 → 直接讀檔續傳，絕不重打網路。
+   當月與 --recent-months 指定月份強制更新，其他月份可讀檔續傳。
 2. 開跑前先查 DB：`recovery.weather` 與 `automation.weather_daily` 兩個來源若某站某月
    已有「>= 該月天數」的列數 → 預設跳過不重抓。
 3. 旗標轉換嚴守 DATA_CONTRACT.md 的缺測碼規則（-99.7/-99.5/-999.7/-999.5 → `/`；
@@ -42,7 +42,8 @@ import subprocess
 import sys
 import time
 from calendar import monthrange
-from datetime import datetime
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -92,6 +93,22 @@ AMP_CODES = {-99.6, -9.6, -999.6}
 # --------------------------------------------------------------------------
 def log(msg: str) -> None:
     print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def current_taipei_date() -> date:
+    try:
+        tz = ZoneInfo("Asia/Taipei")
+    except ZoneInfoNotFoundError:
+        tz = timezone(timedelta(hours=8))
+    return datetime.now(tz).date()
+
+
+def recent_months(count: int, today: Optional[date] = None) -> List[str]:
+    if count <= 0:
+        raise ValueError("--recent-months 必須大於 0")
+    today = today or current_taipei_date()
+    end = today.year * 12 + today.month
+    return [f"{i // 12:04d}-{i % 12 + 1:02d}" for i in range(end - count, end)]
 
 
 def days_in_month(ym: str) -> int:
@@ -188,6 +205,7 @@ def load_stations(config_path: Path) -> List[Dict[str, Any]]:
                             "stno": stno,
                             "stname": str(st.get("stname") or stno),
                             "opened_year": opened_year,
+                            "attribute": st.get("stationAttribute") or st.get("attribute"),
                             "parks": [],
                         }
                         stations_map[stno] = ent
@@ -200,20 +218,25 @@ def load_stations(config_path: Path) -> List[Dict[str, Any]]:
 def station_type(stno: str, attribute: Optional[str]) -> str:
     """stn_type 對映規則（由 stationAttribute 與測站編號前綴決定）。"""
     attr = (attribute or "").strip().lower()
+    if attr not in ("auto", "agr", "cwb"):
+        attr = station_attribute(stno, "")
     if attr == "cwb":
         return "cwb"
     if attr == "agr":
         return "agr"
-    if attr == "auto":
-        return "auto_C1" if stno.upper().startswith("C1") else "auto_C0"
-    # 沒有 attribute 時，以前綴推導
-    if stno.upper().startswith("C1"):
-        return "auto_C1"
-    return "auto_C0"
+    return "auto_C1" if stno.upper().startswith("C1") else "auto_C0"
+
+
+def candidate_station_types(stno: str, attribute: Optional[str]) -> List[str]:
+    primary = station_type(stno, attribute)
+    return list(dict.fromkeys([primary, "auto_C0", "auto_C1", "agr", "cwb"]))
 
 
 def station_attribute(stno: str, stname: str) -> str:
-    """無法從設定檔取得 stationAttribute 時，用命名慣例推導（供 stn_type fallback）。"""
+    if stno.upper().startswith(("72", "C2")):
+        return "agr"
+    if stno.startswith("46"):
+        return "cwb"
     n = f"{stno} {stname}".upper()
     if "CWB" in n or "中央氣象" in n:
         return "cwb"
@@ -225,7 +248,90 @@ def station_attribute(stno: str, stname: str) -> str:
 # --------------------------------------------------------------------------
 # 2. CODiS 瀏覽器抓取（Playwright + 頁面內 fetch）
 # --------------------------------------------------------------------------
-class CodisClient:
+def payload_has_records(payload_or_text: Any) -> bool:
+    payload = payload_or_text
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            return False
+    if not isinstance(payload, dict) or payload.get("code", 200) not in (200, "200"):
+        return False
+    meta = payload.get("metadata")
+    if isinstance(meta, dict) and meta.get("count") in (0, "0"):
+        return False
+    data = payload.get("data")
+    return isinstance(data, list) and any(
+        isinstance(block, dict) and isinstance(block.get("dts"), list) and bool(block["dts"])
+        for block in data
+    )
+
+
+class _StationClient:
+    def __init__(self, delay: float = 0.35) -> None:
+        self.delay = delay
+        self.last_type_used: Dict[str, str] = {}
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    def fetch_raw(self, stno: str, ym: str, stn_types: Sequence[str]) -> Tuple[int, str, str]:
+        if not stn_types:
+            return 400, "No station types", ""
+        for stn_type in stn_types:
+            status, text = self._post(self.build_body(stno, stn_type, ym))
+            if status == 200 and payload_has_records(text):
+                self.last_type_used[stno] = stn_type
+                return status, text, stn_type
+            if status not in (200, 400):
+                return status, text, stn_type
+        return status, text, stn_type
+
+    @staticmethod
+    def build_body(stno: str, stn_type: str, ym: str) -> str:
+        from urllib.parse import quote
+        year, month = ym[:4], ym[5:7]
+        last = days_in_month(ym)
+        date_s = quote(f"{year}-{month}-01T00:00:00+08:00", safe="")
+        start_s = quote(f"{year}-{month}-01T00:00:00", safe="")
+        end_s = quote(f"{year}-{month}-{last:02d}T00:00:00", safe="")
+        return (
+            f"date={date_s}&type=report_month&stn_ID={quote(stno, safe='')}"
+            f"&stn_type={quote(stn_type, safe='')}&more=&start={start_s}&end={end_s}&item="
+        )
+
+
+class CodisHttpClient(_StationClient):
+    def start(self) -> None:
+        import requests
+
+        self.session = requests.Session()
+        self.session.headers.update({
+            "User-Agent": "Mozilla/5.0 (compatible; CODiS weather sync)",
+            "Referer": CODIS_URL,
+            "Content-Type": "application/x-www-form-urlencoded",
+        })
+
+    def close(self) -> None:
+        if getattr(self, "session", None) is not None:
+            self.session.close()
+
+    def _post(self, body: str) -> Tuple[int, str]:
+        import requests
+
+        try:
+            response = self.session.post("https://codis.cwa.gov.tw" + CODIS_API_PATH,
+                                         data=body, timeout=25)
+            return response.status_code, response.text
+        except requests.RequestException as exc:
+            return 0, str(exc)
+
+
+class CodisClient(_StationClient):
     """以 Playwright 開啟 CODiS StationData，於頁面內 fetch('/api/station?') 查詢月報表。"""
 
     FETCH_JS = """
@@ -245,11 +351,10 @@ class CodisClient:
     """
 
     def __init__(self, delay: float = 0.35) -> None:
-        self.delay = delay
+        super().__init__(delay)
         self._pw = None
         self._browser = None
         self._page = None
-        self.last_type_used: Dict[str, str] = {}
 
     # -- lifecycle ---------------------------------------------------------
     def start(self) -> None:
@@ -273,58 +378,18 @@ class CodisClient:
         self._pw = None
         self._page = None
 
-    def __enter__(self) -> "CodisClient":
-        self.start()
-        return self
-
-    def __exit__(self, *exc: Any) -> None:
-        self.close()
-
-    # -- request body ------------------------------------------------------
-    @staticmethod
-    def build_body(stno: str, stn_type: str, ym: str) -> str:
-        from urllib.parse import quote
-        year, month = ym[:4], ym[5:7]
-        last = days_in_month(ym)
-        date_s = quote(f"{year}-{month}-01T00:00:00+08:00", safe="")
-        start_s = quote(f"{year}-{month}-01T00:00:00", safe="")
-        end_s = quote(f"{year}-{month}-{last:02d}T00:00:00", safe="")
-        return (
-            f"date={date_s}&type=report_month&stn_ID={quote(stno, safe='')}"
-            f"&stn_type={quote(stn_type, safe='')}&more=&start={start_s}&end={end_s}&item="
-        )
-
-    # -- fetch -------------------------------------------------------------
-    def fetch_raw(self, stno: str, ym: str, stn_types: Sequence[str]) -> Tuple[int, str, str]:
-        """回傳 (http_status, body_text, used_stn_type)。429/5xx 由呼叫端重試。"""
+    def _post(self, body: str) -> Tuple[int, str]:
         assert self._page is not None, "browser 未啟動"
-        last_status, last_text, last_type = 0, "", (stn_types[0] if stn_types else "auto_C0")
-        for stn_type in stn_types:
-            body = self.build_body(stno, stn_type, ym)
-            res = self._page.evaluate(self.FETCH_JS, body)
-            status = int(res.get("status") or 0)
-            text = res.get("text") or ""
-            last_status, last_text, last_type = status, text, stn_type
-            if status == 200:
-                if '"dts":[]' in text or '"data":[]' in text or '"count":0' in text:
-                    if stn_type != stn_types[-1]:
-                        continue
-                self.last_type_used[stno] = stn_type
-                return status, text, stn_type
-            if status == 400:
-                # stn_type 不對 → 換另一個試
-                continue
-            if status == 429 or 500 <= status < 600:
-                return status, text, stn_type
-        return last_status, last_text, last_type
+        res = self._page.evaluate(self.FETCH_JS, body)
+        return int(res.get("status") or 0), res.get("text") or ""
 
 
 def is_retryable(status: int) -> bool:
-    return status == 429 or 500 <= status < 600
+    return status in (0, 429) or 500 <= status < 600
 
 
 def fetch_with_retry(
-    client: CodisClient, stno: str, ym: str, stn_types: Sequence[str], max_retry: int = 3
+    client: _StationClient, stno: str, ym: str, stn_types: Sequence[str], max_retry: int = 3
 ) -> Tuple[Optional[str], str, str]:
     """回傳 (raw_text|None, note, used_type)。"""
     attempt = 0
@@ -333,10 +398,12 @@ def fetch_with_retry(
         status, text, used_type = client.fetch_raw(stno, ym, stn_types)
         if status == 200 and text.strip():
             try:
-                json.loads(text)
+                payload = json.loads(text)
             except json.JSONDecodeError:
                 note = f"HTTP200 但非合法 JSON（前 200 字: {text[:200]!r}）"
             else:
+                if not isinstance(payload, dict) or payload.get("code", 200) not in (200, "200"):
+                    return None, f"CODiS {used_type} 錯誤: {text[:200]}", used_type
                 return text, note, used_type
         else:
             note = f"HTTP {status}（前 200 字: {text[:200]!r}）"
@@ -527,8 +594,23 @@ def convert_flag(var: str, val: Optional[float], flag: Any) -> Tuple[Optional[fl
 
 
 # --------------------------------------------------------------------------
-# 4. PostgreSQL 存取（docker exec psql）
+# 4. PostgreSQL 存取（本機或 docker exec psql）
 # --------------------------------------------------------------------------
+def build_psql_command(env=None, user=None, db=None, field_sep=None) -> List[str]:
+    env = os.environ if env is None else env
+    host = (env.get("PGHOST") or "").strip()
+    if host:
+        cmd = ["psql", "-h", host, "-p", env.get("PGPORT") or "5432"]
+    else:
+        cmd = ["docker", "exec", "-i", DB_CONTAINER, "psql"]
+    cmd += ["-U", user or env.get("PGUSER") or "thesis",
+            "-d", db or env.get("PGDATABASE") or "thesis_recovery",
+            "-v", "ON_ERROR_STOP=1"]
+    if field_sep is not None:
+        cmd += ["-t", "-A", "-F", field_sep]
+    return cmd
+
+
 class WeatherDb:
     def __init__(self) -> None:
         self.user: Optional[str] = None
@@ -540,26 +622,32 @@ class WeatherDb:
         self._discover()
 
     # -- low level ---------------------------------------------------------
-    def _docker(self, args: Sequence[str], stdin: Optional[str] = None) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            ["docker", *args],
-            input=stdin,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=300,
-        )
+    def exec_sql(self, sql: str, field_sep=None) -> subprocess.CompletedProcess:
+        cmd = build_psql_command(user=self.user, db=self.db, field_sep=field_sep)
+        try:
+            res = subprocess.run(cmd, input=sql, capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace", timeout=300)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            res = subprocess.CompletedProcess(cmd, 1, "", str(exc))
+        error = (res.stderr or "").strip()
+        password = os.getenv("PGPASSWORD")
+        if password:
+            error = error.replace(password, "***")
+        self.last_error = (error or f"psql exit {res.returncode}")[:500] if res.returncode else ""
+        return res
 
     def _discover(self) -> None:
-        res = self._docker(["exec", DB_CONTAINER, "printenv", "POSTGRES_USER", "POSTGRES_DB"])
-        vals = (res.stdout or "").split()
-        if res.returncode == 0 and vals:
-            self.user = vals[0]
-            self.db = vals[1] if len(vals) > 1 else "thesis_recovery"
+        if os.getenv("PGHOST", "").strip():
+            self.user = os.getenv("PGUSER") or "thesis"
+            self.db = os.getenv("PGDATABASE") or "thesis_recovery"
         else:
-            self.user = "postgres"
-            self.db = "thesis_recovery"
+            res = subprocess.run(
+                ["docker", "exec", DB_CONTAINER, "printenv", "POSTGRES_USER", "POSTGRES_DB"],
+                capture_output=True, text=True, timeout=300,
+            )
+            vals = res.stdout.split() if res.returncode == 0 else []
+            self.user = vals[0] if vals else "postgres"
+            self.db = vals[1] if len(vals) > 1 else "thesis_recovery"
 
         rows = self.query_named(
             "SELECT n.nspname AS nspname, c.relname AS relname, a.attname AS attname, "
@@ -595,17 +683,9 @@ class WeatherDb:
         self.available = "automation.weather_daily" in self.tables
 
     def query(self, sql: str) -> Optional[List[Dict[str, str]]]:
-        cmd = [
-            "exec", "-i", DB_CONTAINER,
-            "psql", "-v", "ON_ERROR_STOP=1", "-t", "-A", "-F", "\x1f",
-            "-U", self.user or "postgres", "-d", self.db or "postgres",
-            "-c", sql,
-        ]
-        res = self._docker(cmd)
+        res = self.exec_sql(sql, field_sep="\x1f")
         if res.returncode != 0:
-            self.last_error = (res.stderr or "").strip()[:500]
             return None
-        self.last_error = ""
         out: List[Dict[str, str]] = []
         for line in (res.stdout or "").splitlines():
             if not line.strip():
@@ -750,6 +830,17 @@ class WeatherDb:
         if not conflict_cols:
             conflict_cols = [c for c in (station_col, date_col) if c]
 
+        def conflict_clause(fields: List[str]) -> str:
+            keys = [c for c in conflict_cols if c in fields]
+            if not keys:
+                return " ON CONFLICT DO NOTHING;"
+            target = ", ".join(f'"{c}"' for c in keys)
+            updates = [f'"{c}" = EXCLUDED."{c}"' for c in fields if c not in keys]
+            if "fetched_at" in cols["types"]:
+                updates.append('"fetched_at" = now()')
+            action = "UPDATE SET " + ", ".join(updates) if updates else "NOTHING"
+            return f" ON CONFLICT ({target}) DO {action};"
+
         chunks: List[str] = []
 
         if value_cols:
@@ -757,8 +848,6 @@ class WeatherDb:
             fields = [station_col, date_col] + list(value_cols.values()) + ["raw_tokens", "quality_flags"]
             if source_col:
                 fields += [source_col]
-            conflict_fields = [c for c in conflict_cols if c in fields]
-            update_fields = [c for c in fields if c not in conflict_fields]
 
             def build(chunk: List[Dict[str, Any]]) -> str:
                 vals: List[str] = []
@@ -779,19 +868,7 @@ class WeatherDb:
                     f'INSERT INTO "{self.tables["automation.weather_daily"]["schema"]}".'
                     f'"weather_daily" ({collist}) VALUES ' + ", ".join(vals)
                 )
-                if conflict_fields:
-                    stmt += (
-                        " ON CONFLICT (" + ", ".join(f'"{c}"' for c in conflict_fields) + ")"
-                    )
-                    if update_fields:
-                        stmt += " DO UPDATE SET " + ", ".join(
-                            f'"{c}" = EXCLUDED."{c}"' for c in update_fields
-                        )
-                    else:
-                        stmt += " DO NOTHING"
-                else:
-                    stmt += " ON CONFLICT DO NOTHING"
-                return stmt + ";"
+                return stmt + conflict_clause(fields)
 
             chunks = [build(rows[i:i + 300]) for i in range(0, len(rows), 300)]
         elif var_col and value_col:
@@ -801,8 +878,6 @@ class WeatherDb:
                 fields.append(flag_col)
             if source_col:
                 fields.append(source_col)
-            conflict_fields = [c for c in conflict_cols if c in fields]
-            update_fields = [c for c in fields if c not in conflict_fields]
 
             long_rows: List[Tuple[str, str, str, Optional[float], Optional[str]]] = []
             for r in rows:
@@ -827,19 +902,7 @@ class WeatherDb:
                     f'INSERT INTO "{self.tables["automation.weather_daily"]["schema"]}".'
                     f'"weather_daily" ({collist}) VALUES ' + ", ".join(vals)
                 )
-                if conflict_fields:
-                    stmt += (
-                        " ON CONFLICT (" + ", ".join(f'"{c}"' for c in conflict_fields) + ")"
-                    )
-                    if update_fields:
-                        stmt += " DO UPDATE SET " + ", ".join(
-                            f'"{c}" = EXCLUDED."{c}"' for c in update_fields
-                        )
-                    else:
-                        stmt += " DO NOTHING"
-                else:
-                    stmt += " ON CONFLICT DO NOTHING"
-                return stmt + ";"
+                return stmt + conflict_clause(fields)
 
             chunks = [build_long(long_rows[i:i + 300]) for i in range(0, len(long_rows), 300)]
         elif json_col:
@@ -847,8 +910,6 @@ class WeatherDb:
             fields = [station_col, date_col, json_col]
             if source_col:
                 fields.append(source_col)
-            conflict_fields = [c for c in conflict_cols if c in fields]
-            update_fields = [c for c in fields if c not in conflict_fields]
 
             def build_json(chunk: List[Dict[str, Any]]) -> str:
                 vals = []
@@ -867,19 +928,7 @@ class WeatherDb:
                     f'INSERT INTO "{self.tables["automation.weather_daily"]["schema"]}".'
                     f'"weather_daily" ({collist}) VALUES ' + ", ".join(vals)
                 )
-                if conflict_fields:
-                    stmt += (
-                        " ON CONFLICT (" + ", ".join(f'"{c}"' for c in conflict_fields) + ")"
-                    )
-                    if update_fields:
-                        stmt += " DO UPDATE SET " + ", ".join(
-                            f'"{c}" = EXCLUDED."{c}"' for c in update_fields
-                        )
-                    else:
-                        stmt += " DO NOTHING"
-                else:
-                    stmt += " ON CONFLICT DO NOTHING"
-                return stmt + ";"
+                return stmt + conflict_clause(fields)
 
             chunks = [build_json(rows[i:i + 300]) for i in range(0, len(rows), 300)]
         else:
@@ -890,16 +939,9 @@ class WeatherDb:
 
         errors: List[str] = []
         for stmt in chunks:
-            res = self._docker(
-                [
-                    "exec", "-i", DB_CONTAINER,
-                    "psql", "-v", "ON_ERROR_STOP=1",
-                    "-U", self.user or "postgres", "-d", self.db or "postgres",
-                ],
-                stdin=stmt,
-            )
+            res = self.exec_sql(stmt)
             if res.returncode != 0:
-                errors.append((res.stderr or "").strip()[:500])
+                errors.append(self.last_error)
         if errors:
             return False, " | ".join(errors[:3])
         return True, f"upsert {len(rows)} 列（{len(chunks)} 批）"
@@ -1048,7 +1090,7 @@ def starred_number(flag: str) -> Optional[float]:
     return float(m.group(1)) if m else None
 
 
-def run_parity_check(db: Optional[WeatherDb] = None, client: Optional[CodisClient] = None,
+def run_parity_check(db: Optional[WeatherDb] = None, client: Optional[_StationClient] = None,
                      force_refetch: bool = False) -> int:
     """比對 CODiS 月報表 vs 本機 CWA 月統計 CSV。回傳 exit code。"""
     log("=== Parity 檢查：寶山 C0D580 202611 ===")
@@ -1073,7 +1115,7 @@ def run_parity_check(db: Optional[WeatherDb] = None, client: Optional[CodisClien
         if client is None:
             log("[FATAL] 無 raw 檔且未提供 browser client")
             return 2
-        stn_types = ["auto_C0", "auto_C1", "cwb", "agr"]
+        stn_types = candidate_station_types(PARITY_STNO, None)
         text, note, used = fetch_with_retry(client, PARITY_STNO, "2026-11", stn_types)
         if text is None:
             log(f"[FATAL] CODiS 抓取失敗: {note}")
@@ -1188,12 +1230,14 @@ def station_months(station: Dict[str, Any], months: List[str]) -> List[str]:
 def process_station(
     station: Dict[str, Any],
     months: List[str],
-    client: CodisClient,
+    client: _StationClient,
     db: Optional[WeatherDb],
     progress: Dict[str, Any],
     dry_run: bool,
     delay: float,
     skip_db: bool = True,
+    refresh_empty_cache: bool = False,
+    force_refresh: bool = False,
 ) -> Dict[str, Any]:
     stno = station["stno"]
     log(f"--- {stno} {station['stname']}（parks={station['parks']}）---")
@@ -1213,17 +1257,23 @@ def process_station(
         "done": False,
     }
 
-    recovery_counts = db.monthly_counts("recovery.weather") if (db and db.available) else {}
-    daily_counts = db.monthly_counts("automation.weather_daily") if (db and db.available) else {}
+    current_ym = current_taipei_date().strftime("%Y-%m")
+    check_db = skip_db and not force_refresh and any(ym != current_ym for ym in months)
+    recovery_counts, daily_counts = {}, {}
+    if check_db and db and db.available:
+        recovery_counts = db.monthly_counts("recovery.weather")
+        daily_counts = db.monthly_counts("automation.weather_daily")
 
     all_rows: List[Dict[str, Any]] = []
-    stn_types = [station_type(stno, station_attribute(stno, station["stname"])), "auto_C0", "auto_C1"]
+    attribute = station.get("attribute") or station_attribute(stno, station["stname"])
+    stn_types = candidate_station_types(stno, attribute)
 
     for ym in months:
         rec["months_total"] += 1
         need = days_in_month(ym)
 
-        if skip_db:
+        refresh = force_refresh or ym == current_ym
+        if skip_db and not refresh:
             rc = recovery_counts.get(stno, {}).get(ym, 0)
             dc = daily_counts.get(stno, {}).get(ym, 0)
             if rc >= need and dc >= need:
@@ -1234,19 +1284,19 @@ def process_station(
         raw_path = RAW_DIR / stno / f"{ym.replace('-', '')}.json"
         payload = None
         from_cache = False
-        if raw_path.exists() and raw_path.stat().st_size > 0:
+        if not refresh and raw_path.exists() and raw_path.stat().st_size > 0:
             try:
                 with raw_path.open("r", encoding="utf-8") as fh:
                     payload = json.load(fh)
-                from_cache = True
+                if (refresh_empty_cache or not skip_db) and not payload_has_records(payload):
+                    payload = None
+                from_cache = payload is not None
             except Exception:
                 payload = None
 
         if payload is None:
             if dry_run:
                 progress["months"].setdefault(stno, {})[ym] = "dry_run"
-                rec["months_failed"] += 1
-                rec["failed"].append({"ym": ym, "reason": "dry-run 未抓取"})
                 continue
             text, note, used = fetch_with_retry(client, stno, ym, stn_types)
             if text is None:
@@ -1296,15 +1346,16 @@ def process_station(
         rec["rows_upserted"] = len(all_rows)
         log(f"  (dry-run) 將 upsert {len(all_rows)} 列")
 
-    rec["done"] = rec["months_failed"] == 0
+    rec["done"] = not rec["failed"]
     progress["stations"][stno] = rec
     s = progress["summary"]
-    s["stations_done"] = sum(1 for r in progress["stations"].values() if r.get("done"))
+    s["stations_done"] = s.get("stations_done", 0) + int(rec["done"])
     s["months_fetched"] += rec["months_fetched"]
     s["months_skipped_db"] += rec["months_skipped_db"]
     s["months_from_cache"] += rec["months_from_cache"]
     s["months_failed"] += rec["months_failed"]
-    save_progress(progress)
+    if not dry_run:
+        save_progress(progress)
     return rec
 
 
@@ -1317,18 +1368,40 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="與本機 CWA 月統計 CSV 做逐日數值/旗標大類比對")
     parser.add_argument("--parks", nargs="*", default=None,
                         help="只處理指定 park（例: central southern hsinchu）；未給＝全部")
+    parser.add_argument("--transport", choices=("auto", "http", "playwright"), default="auto")
+    parser.add_argument("--stations", nargs="+", metavar="STNO", help="只處理指定站號")
+    parser.add_argument("--recent-months", type=int, metavar="N", help="強制更新至台北當月的最近 N 個月")
+    parser.add_argument("--refresh-empty-cache", action="store_true", help="重新抓取空白或無效快取")
     parser.add_argument("--start-month", default="2016-01", help="起始月份 YYYY-MM")
     parser.add_argument("--end-month", default="2026-11", help="結束月份 YYYY-MM")
     parser.add_argument("--delay", type=float, default=0.35, help="每次請求後的禮貌延遲（秒）")
     parser.add_argument("--max-stations", type=int, default=0, help="最多處理幾站（0＝不限）")
     parser.add_argument("--dry-run", action="store_true", help="只規劃不抓取／不寫 DB")
-    parser.add_argument("--no-db-skip", action="store_true", help="忽略 DB 已收錄月份，強制重抓")
+    parser.add_argument("--no-db-skip", action="store_true", help="忽略 DB 已收錄月份並重抓空快取")
     parser.add_argument("--config", default=str(CONFIG_PATH), help="parks_config.json 路徑")
     parser.add_argument("--refetch-parity", action="store_true", help="parity 檢查時重新抓 raw")
     args = parser.parse_args(argv)
 
+    client_class = CodisClient if args.transport == "playwright" else CodisHttpClient
+    if args.recent_months is not None:
+        try:
+            months = recent_months(args.recent_months)
+        except ValueError as exc:
+            parser.error(str(exc))
+        args.start_month, args.end_month = months[0], months[-1]
+    else:
+        months = month_range(args.start_month, args.end_month)
+        if not months:
+            parser.error("起始月份不能晚於結束月份")
+
     stations = load_stations(Path(args.config))
     log(f"設定檔載入完成：{len(stations)} 站（去重後）")
+
+    if args.stations:
+        requested = {x.strip().upper() for x in args.stations}
+        for unknown in sorted(requested - {st["stno"].upper() for st in stations}):
+            log(f"[WARN] 找不到測站 {unknown}")
+        stations = [st for st in stations if st["stno"].upper() in requested]
 
     if args.parks:
         park_order = [p.strip().lower() for p in args.parks if p and p.strip().lower() not in ("all", "*")]
@@ -1346,19 +1419,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.verify_parity:
         db = WeatherDb()
-        client: Optional[CodisClient] = None
+        client: Optional[_StationClient] = None
         try:
-            client = CodisClient(delay=args.delay)
+            client = client_class(delay=args.delay)
             client.start()
         except Exception as exc:
-            log(f"[WARN] 無法啟動瀏覽器（{exc}），僅能使用本地 raw")
+            log(f"[WARN] 無法啟動 CODiS 客戶端（{exc}），僅能使用本地 raw")
         try:
             return run_parity_check(db=db, client=client, force_refetch=args.refetch_parity)
         finally:
             if client:
                 client.close()
 
-    months = month_range(args.start_month, args.end_month)
     log(f"月份範圍：{months[0]} → {months[-1]}（{len(months)} 個月）")
 
     db = WeatherDb()
@@ -1371,7 +1443,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     progress = load_progress()
     progress["run_id"] = RUN_ID
     progress["source"] = SOURCE_TAG
-    progress["summary"]["stations_total"] = len(stations)
+    # 保留逐月進度，摘要僅統計本次選取的站點。
+    progress["summary"] = {
+        "stations_total": len(stations), "stations_done": 0, "months_fetched": 0,
+        "months_skipped_db": 0, "months_from_cache": 0, "months_failed": 0,
+    }
     progress["config"] = {
         "start_month": args.start_month,
         "end_month": args.end_month,
@@ -1379,11 +1455,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "dry_run": args.dry_run,
         "parks": args.parks,
     }
-    save_progress(progress)
+    failed = not db.available
+    if not args.dry_run:
+        save_progress(progress)
 
     client = None
     if not args.dry_run:
-        client = CodisClient(delay=args.delay)
+        client = client_class(delay=args.delay)
         client.start()
     try:
         for st in stations:
@@ -1397,12 +1475,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     "months_failed": 0, "rows_upserted": 0, "failed": [], "done": True,
                     "note": "opened_year 晚於查詢範圍",
                 }
-                save_progress(progress)
+                progress["summary"]["stations_done"] += 1
+                if not args.dry_run:
+                    save_progress(progress)
                 continue
-            process_station(
+            result = process_station(
                 st, months_for_st, client, db, progress,
                 dry_run=args.dry_run, delay=args.delay, skip_db=not args.no_db_skip,
+                refresh_empty_cache=args.refresh_empty_cache,
+                force_refresh=args.recent_months is not None,
             )
+            failed |= not result["done"]
     finally:
         if client:
             client.close()
@@ -1413,8 +1496,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         f"fetched={s['months_fetched']} cache={s['months_from_cache']} "
         f"skipped_db={s['months_skipped_db']} failed={s['months_failed']} ==="
     )
-    log(f"progress: {PROGRESS_PATH}")
-    return 0
+    if not args.dry_run:
+        log(f"progress: {PROGRESS_PATH}")
+    return int(failed and not args.dry_run)
 
 
 if __name__ == "__main__":
