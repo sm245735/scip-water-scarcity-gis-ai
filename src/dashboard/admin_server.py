@@ -36,6 +36,7 @@ import sys
 import threading
 import time
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from functools import lru_cache
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1964,7 +1965,7 @@ def _history_csv(path: Path, date_column: str) -> dict[str, list[dict[str, str]]
     return rows
 
 
-def _history_number(value: str | None) -> float | None:
+def _history_number(value: str | float | Decimal | None) -> float | None:
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -2021,6 +2022,72 @@ def _history_rows(sql: str) -> list[dict[str, Any]]:
         return db_bridge.query_json(f"SELECT json_agg(t) FROM ({sql}) t", timeout=10) or []
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
         return []
+
+
+_WEATHER_METRICS = ("pp01", "tx01", "tx02", "rh01", "wd01", "ps01")
+
+
+def fetch_station_weather(stno: str, target_date: str | None = None) -> dict[str, Any]:
+    query = db_bridge.query_params_psycopg2
+    columns = {name for (name,) in query("""
+        SELECT column_name FROM information_schema.columns
+        WHERE table_schema = 'recovery' AND table_name = 'weather_daily'
+    """)}
+    # Only fixed identifiers enter the SQL. Keep partial recovery observations.
+    observations = """
+        SELECT obs_date, pp01, tx01, tx02, rh01, wd01, ps01, 0 AS priority
+        FROM automation.weather_daily WHERE stno = %s AND obs_date IS NOT NULL
+    """
+    params = [stno]
+    if {"stno", "obs_date"} <= columns:
+        fields = ", ".join(key if key in columns else "NULL" for key in _WEATHER_METRICS)
+        observations += f"""
+            UNION ALL
+            SELECT obs_date, {fields}, 1 AS priority
+            FROM recovery.weather_daily WHERE stno = %s AND obs_date IS NOT NULL
+        """
+        params.append(stno)
+    rows = query(f"""
+        WITH observations AS ({observations}),
+        stats AS (
+            SELECT COUNT(DISTINCT obs_date) AS total, MIN(obs_date) AS first_day,
+                   MAX(obs_date) AS last_day, COALESCE(%s::date, MAX(obs_date)) AS anchor
+            FROM observations
+        )
+        SELECT s.total, s.first_day, s.last_day, s.anchor,
+               o.obs_date, o.pp01, o.tx01, o.tx02, o.rh01, o.wd01, o.ps01, o.priority
+        FROM stats s LEFT JOIN observations o ON o.obs_date BETWEEN s.anchor - 13 AND s.anchor
+        ORDER BY o.priority
+    """, (*params, target_date))
+    total, first, last, anchor = rows[0][:4]
+    daily = {}
+    for row in rows:
+        if row[4] is not None:
+            daily.setdefault(row[4], row[5:])  # automation comes first
+    result = dict(
+        ok=True, has_data=False, stno=stno, station_name=None, requested_date=target_date,
+        obs_date=None, source=None, total_rows=total, min_date=str(first) if first else None,
+        max_date=str(last) if last else None, is_exact_date=False,
+        rain_7d=None, rain_14d=None, rain_7d_days=0, rain_14d_days=0,
+        message="該測站於指定日期無觀測紀錄" if total else "該測站無觀測紀錄",
+        **dict.fromkeys(_WEATHER_METRICS),
+    )
+    if anchor not in daily:
+        return result
+
+    observation = daily[anchor]
+    result.update(has_data=True, obs_date=str(anchor), is_exact_date=target_date is not None,
+                  source=("automation", "recovery")[observation[-1]], message="")
+    result.update({key: _history_number(value) for key, value in zip(_WEATHER_METRICS, observation)})
+    for days in (7, 14):
+        rain = [_history_number(values[0]) for day, values in daily.items()
+                if (anchor - day).days < days]
+        valid = [Decimal(str(value)) for value in rain if value is not None]
+        result[f"rain_{days}d_days"] = len(valid)
+        if valid:
+            total_rain = sum(valid).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+            result[f"rain_{days}d"] = _history_number(total_rain)
+    return result
 
 
 def query_3d_history(date_str: str) -> dict[str, Any]:
@@ -2525,6 +2592,30 @@ class AdminHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/api/station-weather":
+            if self._require_permission("view_dashboard") is None:
+                return
+            params = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+            stno = params.get("stno", [""])[0].strip().upper()
+            if not re.fullmatch(r"[A-Z0-9]{4,10}", stno):
+                self._send_json(400, {"ok": False, "message": "請提供有效測站代碼"})
+                return
+            day = params.get("date", [None])[0]
+            if day is not None:
+                try:
+                    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day):
+                        raise ValueError
+                    date.fromisoformat(day)
+                except ValueError:
+                    self._send_json(400, {"ok": False, "message": "請提供有效日期（YYYY-MM-DD）"})
+                    return
+            try:
+                payload = fetch_station_weather(stno, day)
+            except RuntimeError:
+                self._send_json(503, {"ok": False, "message": "測站氣象資料暫時無法查詢"})
+            else:
+                self._send_json(200, payload)
+            return
         if path == "/api/3d-history":
             if self._require_permission("view_dashboard") is None:
                 return

@@ -36,6 +36,8 @@ services:
       - ./data/research/recovery_baselines_v2:/app/data/research/recovery_baselines_v2:ro
       - ./data/research/recovery_lstm_v2:/app/data/research/recovery_lstm_v2:ro
       - ./data/research/v3_20261227:/app/data/research/v3_20261227:ro
+      - ./data/research/v4_ensemble_20261231:/app/data/research/v4_ensemble_20261231:ro
+      - ./data/research/v5_watershed_only_20270101:/app/data/research/v5_watershed_only_20270101:ro
       - ./data/gis_phase0:/app/data/gis_phase0:ro
       - ./data/dashboard/vendor:/app/data/dashboard/vendor:ro
       # 可寫入之維運與手動實驗輸出目錄
@@ -77,6 +79,8 @@ services:
       - ./data/research/recovery_baselines_v2:/app/data/research/recovery_baselines_v2:ro
       - ./data/research/recovery_lstm_v2:/app/data/research/recovery_lstm_v2:ro
       - ./data/research/v3_20261227:/app/data/research/v3_20261227:ro
+      - ./data/research/v4_ensemble_20261231:/app/data/research/v4_ensemble_20261231:ro
+      - ./data/research/v5_watershed_only_20270101:/app/data/research/v5_watershed_only_20270101:ro
       - ./data/gis_phase0:/app/data/gis_phase0:ro
       - ./data/dashboard/vendor:/app/data/dashboard/vendor:ro
       - ./data/dashboard:/app/data/dashboard

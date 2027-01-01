@@ -265,6 +265,14 @@ def load_v4():
         return {}
 
 
+def load_v5():
+    try:
+        summary = read_json(ROOT / "data/research/v5_watershed_only_20270101/v5_watershed_summary.json")
+        return summary if isinstance(summary, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def forecasts():
     sql = """
         SELECT json_agg(t) FROM (
@@ -314,6 +322,7 @@ def drawer_sections():
         "matrix_5x5_latest": latest,
         "matrix_5x5_history": history,
         "v4_ensemble": load_v4(),
+        "v5_watershed": load_v5(),
         "cwa_forecast_7d_by_park": forecasts(),
         "bulletins_by_park": {
             k: [r for r in rows if not is_long_term_infra_pr(r.get("title") or "", r.get("content") or "")]
@@ -452,7 +461,7 @@ button[aria-pressed=true]{background:linear-gradient(180deg,#5eead4,#22b8cf);col
 select{max-width:100%}
 
 /* ---------- HUD ---------- */
-#hud{top:14px;left:14px;width:332px;max-width:calc(100vw - 28px);padding:12px 13px 11px}
+#hud{z-index:5;top:14px;left:14px;width:332px;max-width:calc(100vw - 28px);padding:12px 13px 11px}
 @media(min-width:769px){#hud{max-height:calc(100vh - 28px);overflow-y:auto;scrollbar-width:thin}}
 #hud.collapsed{padding-bottom:9px}
 .hud-row{display:flex;align-items:flex-start;gap:8px}
@@ -484,14 +493,14 @@ select{max-width:100%}
   box-shadow:0 0 8px var(--c);display:inline-block}
 
 /* ---------- detail card ---------- */
-#detail-card{right:14px;top:62px;bottom:auto;width:340px;padding:11px 12px 12px;display:flex;flex-direction:column;
+#detail-card{z-index:5;right:14px;top:62px;bottom:auto;width:340px;padding:11px 12px 12px;display:flex;flex-direction:column;
   max-height:calc(100vh - 76px);box-sizing:border-box}
 @media(min-width:769px){#detail-card.wide{width:480px}}
 #detail-card.collapsed #tabs,#detail-card.collapsed #widen{display:none}
 #tabs{display:flex;gap:2px;margin-top:9px;background:#051627;border-radius:9px;padding:3px}
 #tabs button{flex:auto;padding:6px 2px;font-size:12px;white-space:nowrap;border:0;background:none;color:#96bbd0}
 #tabs [aria-selected=true]{color:#cfffff;background:#16445b;box-shadow:inset 0 -2px #5eead4}
-#detail{max-height:calc(100vh - 205px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;
+#detail{min-height:0;max-height:calc(100vh - 205px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;
   scrollbar-color:#32647d transparent;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;padding-right:4px}
 #detail h3{font-size:13px;color:#a5f3fc;border-top:1px solid var(--edge);margin:12px 0 6px;padding-top:9px}
 #detail a{color:#89dcff;text-underline-offset:3px}
@@ -500,6 +509,19 @@ select{max-width:100%}
 #detail .reservoir-profile p{margin:6px 0 0}
 #detail .reservoir-profile strong{display:block;color:#a5f3fc}
 #detail small{display:block;color:#9fc2d6;font-size:11px}
+#detail .station-link{display:block;width:100%;text-align:left;margin:7px 0;padding:10px;background:#0f2537;
+  border:1px solid #32647d;border-radius:9px;white-space:normal;line-height:1.7;color:#e6f7ff;cursor:pointer}
+#detail .station-link:is(:hover,:focus-visible){border-color:#5eead4}
+#detail .station-link b,#detail .gain{color:#5eead4}
+#detail .weather{font-size:14px;line-height:1.7;background:#0b1623;padding:10px;border-radius:9px}
+#detail .weather small,#detail .station-link small{font-size:12.5px}
+#detail .weather footer{border-top:1px solid var(--edge);margin-top:10px;padding:8px;background:#061c2b}
+#detail .weather footer .kv{font-size:13px}
+#detail .weather .kv{flex-wrap:wrap;gap:2px 8px;padding:6px 0}
+#detail .weather .kv :is(span,b){white-space:normal;max-width:100%}
+#detail .weather .kv b{margin-left:auto}
+#detail .weather-date{background:#0f2537;color:#a5f3fc;padding:7px;margin:8px 0}
+#detail .ablation :is(td,th):first-child{width:18%}
 #detail table{width:100%;font-size:11px;border-collapse:collapse;text-align:right;table-layout:fixed}
 #detail th,#detail td{padding:4px 2px;border-bottom:1px solid #ffffff12}
 #detail th{color:#91c5da;background:#103047}
@@ -596,6 +618,17 @@ select{max-width:100%}
 .mini[aria-pressed=true],.hud-sub .mini[aria-expanded=true]{background:#155e75;color:white;border-color:#67e8f9}
 #detail .ml article,#detail .weather{background:#082334;border:1px solid #215064;border-radius:12px;padding:9px;margin:8px 0}
 #detail .weather .badge{border-radius:999px;padding:3px 9px;font-size:13px}
+#detail .ml article h3,#detail .overview h3{border:0;padding:0;margin:4px 0}
+#detail .ml .watershed{border-left:3px solid #5eead4;background:#093131}
+#detail .overview{line-height:1.3}
+#detail .overview :is(td,th){padding:1px 2px;white-space:nowrap;font-size:12px}
+#detail .overview article{padding:5px 8px;margin:5px 0}
+@media(min-width:769px){
+  #detail-card:not(.wide):has(.ml.overview){width:400px}
+  #detail .overview .horizons{float:right}
+  #detail .overview table{clear:both}
+  #detail .overview :is(td,th){padding-block:0;line-height:1.25}
+}
 #detail .votes tr:nth-last-child(-n+2){color:#99f6e4;background:#104056;font-weight:700}
 .ml strong{font-size:28px;color:#67e8f9}
 .sum-head b{font-size:23px;white-space:nowrap}
@@ -636,6 +669,13 @@ select{max-width:100%}
   #hud-toggle{padding:9px 13px;font-size:13px;white-space:nowrap}
   #detail-card{left:8px;right:8px;bottom:max(8px,env(safe-area-inset-bottom));top:auto;width:auto;max-height:52%;padding:9px 10px;overflow:hidden}
   #detail{flex:1 1 auto;min-height:0;max-height:none}
+  body:has(#detail-card:not(.collapsed)) .station-lbl{display:none}
+  #toast{top:56px;bottom:auto}
+  #detail .weather{margin:0;padding:5px 8px}
+  #detail .weather h3{display:inline-block;margin:0 0 4px 6px;padding:0;border:0}
+  #detail .weather .badge{padding:1px 6px;font-size:12px}
+  #detail .weather-date{padding:3px 6px;margin:4px 0}
+  #detail .weather .kv{padding:2px 0}
   #widen{display:none}
   #legend{display:none}
   .lil-gui.root{display:none !important}
@@ -774,7 +814,7 @@ const el=id=>document.getElementById(id);
 const data=JSON.parse(el("cc3d-data").textContent);
 el("fx-stations-lbl").textContent="氣象觀測站 ("+data.cwa_stations.length+")";
 const state=window.__CC3D_STATE__={focusedPark:null,mlHorizon:"d14",activeTab:"overview",
-  historyDate:null,historyData:null,historyLoaded:false,visibleStationLabels:0,
+  historyDate:null,historyData:null,historyLoaded:false,selectedStation:null,visibleStationLabels:0,
   layers:{watersheds:true,parkPolys:true,stations:true},
   layerCounts:{watersheds:data.watersheds.features.length,parkPolys:data.science_parks.features.length,
     stations:data.cwa_stations.length},
@@ -1221,7 +1261,7 @@ const stationOverlays=stationLayer.children.map(group=>{
   const {station,baseY}=group.userData;
   const label=makeOverlay("station-lbl"+(station.station_class==="rain_only"?" rain":""));
   label.textContent=station.stname;
-  label.onclick=e=>{e.stopPropagation();showStationToast(station);};
+  label.onclick=e=>{e.stopPropagation();openStation(station);};
   return {station,label,baseY,anchor:group.position.clone().setY(baseY+0.20),offset:[0,-12],isStation:true};
 });
 const sites=[...data.parks,...data.reservoirs];
@@ -1344,10 +1384,47 @@ function overview(){
     totals()+matrix();
 }
 const tipHeading=(title,tip)=>'<h3>'+title+' <button class="mini-tip" data-tip="'+esc(tip)+'">ⓘ</button></h3>';
+function watershedModels(id,h){
+  const v=data.v5_watershed;
+  if(!Object.keys(v?.parks??{}).length) return "";
+  let html=heading("🌿 v5 純集水區模型（僅集水區內測站・HistGBDT）")+muted("僅採用水利署官方集水區內測站，排除外圍站。第四個基模型由 v4 的 LSTM 改為 v5 的 HistGBDT，差異無法單獨歸因於測站篩選。");
+  if(id){
+    const run=v.parks[id]?.[h],d=run?.latest_decision;
+    const names={persistence:"持續性基準",ridge:"Ridge",random_forest:"隨機森林",hist_gbdt:"HistGBDT",
+      weighted_ensemble:"加權集成",autogluon_tabular:"AutoGluon Tabular"};
+    if(d){
+      html+=kv("v5 預測蓄水率",pct(d.final_pred_pct))+muted(d.origin_date+" → "+d.target_date);
+      if(d.ensemble_source==="snapshot_ridge_rf_fallback") html+=muted("本期集成採 Ridge 與隨機森林備援預測。");
+    }
+    html+=run?table(["模型","測試 RMSE (pp)","測試 MAE (pp)"],Object.entries(names).map(([key,name])=>{
+      const m=run.base_models?.[key]??run[key];
+      return [name,fmt(m?.rmse_pp,3),fmt(m?.mae_pp,3)];
+    })):muted("本預測期暫無資料");
+  }else{
+    html=heading("🌿 v5 純集水區模型 vs v4 預測總覽")+
+      table(["園區","v4","v5","差異 Δ (pp)"],data.parks.map(p=>{
+        const [a,b]=[data.v4_ensemble,v].map(version=>version?.parks?.[p.park_id]?.[h]?.latest_decision?.final_pred_pct);
+        return [esc(p.name),pct(a),pct(b),a==null||b==null?"—":fmt(b-a,2)];
+      }));
+  }
+  const rows=v.ablation_vs_v4?.filter(r=>!id||r.park===id),s=v.ablation_summary;
+  if(!rows?.length) return html;
+  html+=heading("v5 vs v4 誤差對照表（"+rows.length+" 任務）")+
+    muted("比較排除外圍測站前後的誤差變化。RMSE 單位 pp，越低越準。");
+  if(!id&&s) html+="<b>平均最佳 RMSE 變化 "+fmt(s.mean_delta_best_rmse,3)+" pp · v5 勝 "+s.v5_wins+" 場 · v4 勝 "+s.v4_wins+" 場"+
+    (s.ties?" · 平手 "+s.ties+" 場":"")+"</b>";
+  return html+'<div class="ablation">'+table(["園區/期","v4","v5","差異 Δ (pp)","勝出"],
+    rows.map(r=>[esc(data.parks.find(p=>p.park_id===r.park)?.name??r.park)+" "+esc(r.horizon),
+      fmt(r.v4_best_test_rmse,3),fmt(r.v5_best_test_rmse,3),
+      r.delta_best_rmse<0?'<b class="gain">'+fmt(r.delta_best_rmse,3)+'</b>':fmt(r.delta_best_rmse,3),
+      r.winner==="tie"?"平手":esc(r.winner)]))+"</div>"+
+    muted("Δ 為 v5 減 v4。依驗證集選出最佳模型，表列測試 RMSE。")+
+    (id?"":muted("v5 同時以 HistGBDT 取代 LSTM，差異無法單獨歸因於測站篩選。"));
+}
 function models(id){
   const names={persistence:"持續性基準",ridge:"線性迴歸 (Ridge)",random_forest:"隨機森林 (RF)",lstm:"深度學習 (LSTM)"};
   const h=state.mlHorizon;
-  const buttons=["d7","d14"].map(key=>'<button class="mini" data-horizon="'+key+'" aria-pressed="'+(key===h)+'">'+key.slice(1)+" 天後 ("+key+")</button>").join(" ");
+  const buttons=["d7","d14"].map(key=>'<button class="mini" data-horizon="'+key+'" aria-pressed="'+(key===h)+'">'+key.slice(1)+" 天後"+(id?" ("+key+")":"")+"</button>").join(" ");
   const weight=v=>pct(v==null?null:v*100);
   const cards=data.parks.filter(p=>!id||p.park_id===id).map(p=>{
     const run=data.v4_ensemble?.parks?.[p.park_id]?.[h],d=run?.latest_decision;
@@ -1362,18 +1439,20 @@ function models(id){
       return [name,weight(m?.weight),...metrics(m)];
     });
     rows.push(["等權平均表決","各 25%",...metrics(run.mean_vote)],["加權集成表決","100%",...metrics(run.weighted_ensemble)]);
-    return "<article>"+heading("🏆 最終綜合判定結果")+dates+"<strong>"+final+"</strong>"+
+    return "<article>"+heading("📦 v4 基準模型（含外圍測站・LSTM）")+dates+kv("v4 預測蓄水率",final)+
       kv("複合集成 · 權重 "+weight(d.blend_weights?.ensemble),ensemble)+kv("AutoGluon · 權重 "+weight(d.blend_weights?.autogluon),ag)+
       kv("模型共識差距","±"+fmt(d.consensus_diff_pp,2)+" pp")+kv("估計低於 30% 機率",pct(d.est_prob_lt30_pct))+
       '</article><article class="votes">'+heading("🗳️ 複合式集成表決（4 模型＋加權投票）")+
-      table(["模型","驗證 RMSE 權重","測試 RMSE (pp)","測試 MAE (pp)"],rows)+
-      "</article><article>"+heading("🤖 AutoGluon Tabular（Bagged Stacking）超強對照組")+
+      muted("模型權重依 2023 驗證誤差反比計算")+table(["模型","模型權重","測試 RMSE (pp)","測試 MAE (pp)"],rows)+
+      "</article><article>"+heading("🤖 AutoGluon 對照模型（Bagged Stacking）")+
       "<strong>"+ag+"</strong>"+kv("同批測試 RMSE",fmt(run.ag_common_test?.rmse_pp,2)+" pp")+
       kv("全測試期 RMSE",fmt(run.ag_all_test?.rmse_pp,2)+" pp（n="+fmt(run.ag_all_test?.n,0)+"）")+
       table(["前三名模型","驗證 RMSE","測試 RMSE"],run.leaderboard_top5?.slice(0,3).map(r=>
         [esc(r.model),fmt(r.score_val,3),fmt(r.score_test,3)]))+"</article>";
   }).join("");
-  return '<div class="ml">'+buttons+cards+muted("MAE／RMSE 單位為百分點（pp），越低越準。")+"</div>";
+  const watershed=watershedModels(id,h);
+  if(!id) return '<div class="ml overview"><span class="horizons">'+buttons+"</span>"+watershed+heading("📦 v4 基準模型明細")+cards+"</div>";
+  return '<div class="ml">'+buttons+cards+(watershed?'<article class="watershed">'+watershed+"</article>":"")+muted("MAE／RMSE 單位為百分點（pp），越低越準。")+"</div>";
 }
 const titleKey=r=>String(r.title??"").normalize("NFKC").replace(/\s+-\s+.*$/u,"").replace(/[\s\p{P}\p{S}]/gu,"");
 function uniqueNews(rows){
@@ -1466,10 +1545,10 @@ function water(p,selected){
         (r.profile?.type_badge?"<br>"+badge(r.profile.type_badge):"")+watershedCard(r);
       if(!stations.length && r.reservoir_id===22)
         return header+"<article>直接集水區（3.03 km²）內無氣象測站；本庫與寶山第二水庫共用頭前溪上坪攔河堰（229.95 km²）引水，水文監測共參寶二上坪堰集水區測站。</article>";
-      return header+list(stations,s=>"<article>"+badge(s.station_class==="rain_only"?"雨量站":"氣象站")+
+      return header+list(stations,s=>'<button class="station-link" data-station-stno="'+esc(s.stno)+'">'+badge(stationType(s))+
       " "+esc(s.stno)+" "+esc(s.stname)+muted("海拔 "+(s.height??"—")+" · 距庫 "+fmt(s.distance_km,2)+" km · "+(s.opened_year??"—")+" 設站")+
       (s.watershed_relation==="集水區內"?badge(s.watershed_relation,2):s.watershed_relation?
-        '<small style="color:#bae6fd">'+esc(s.watershed_relation)+'</small>':"")+"</article>");
+        '<small style="color:#bae6fd">'+esc(s.watershed_relation)+'</small>':"")+" <b>📊 查看氣象數據 →</b></button>");
     });
 }
 const observation=r=>state.historyData?.reservoirs?.[String(r.reservoir_id)]??{};
@@ -1673,8 +1752,10 @@ async function loadHistory(dateStr){
   }
   if(request!==historyRequest) return;
   setMode("realtime",res);
-  if(sites[state.selected]?.reservoir_id) focusSite(-1);
-  el("tabs").querySelector('[data-ctab="overview"]').click();
+  if(!state.selectedStation){
+    if(sites[state.selected]?.reservoir_id) focusSite(-1);
+    el("tabs").querySelector('[data-ctab="overview"]').click();
+  }
   cardOpen=true;
   syncCard();
   if(isMobile()){hud.dataset.open="0";syncHud();}
@@ -1728,13 +1809,15 @@ function setMode(mode,history=null){
   applyParkVisuals();
   for(const b of el("modes").children) b.setAttribute("aria-pressed",!history&&b.dataset.mode===mode);
   updateSummary();
-  select(state.selected);
+  if(state.selectedStation) renderStation(state.selectedStation);
+  else select(state.selected);
 }
 
 /* ---------------- camera focus with exponential lerp ---------------- */
 const camGoal={active:false,pos:new T.Vector3(),target:new T.Vector3()};
 let cameraSite=-1;
-function focusSite(i){
+function focusSite(i,resize=false){
+  if(!resize) state.selectedStation=null;
   cameraSite=i;
   const s=sites[i];
   const park=!!s&&!s.reservoir_id;
@@ -1770,7 +1853,7 @@ function focusSite(i){
   camGoal.pos.copy(pos);
   camGoal.target.copy(target);
   camGoal.active=true;
-  select(i);
+  if(!state.selectedStation) select(i);
 }
 renderer.domElement.addEventListener("pointerdown",()=>{camGoal.active=false;});
 renderer.domElement.addEventListener("wheel",()=>{camGoal.active=false;},{passive:true});
@@ -1796,10 +1879,67 @@ const pickables=[];
 for(const o of reservoirs) pickables.push(o.group);
 for(const o of parks) pickables.push(o.group);
 const siteCount=pickables.length;
-function showStationToast(s){
-  const serves=s.serves_reservoirs;
-  const cls=s.station_class==="rain_only"?"雨量站":"綜觀氣象站";
-  showToast(`📍 ${s.stname}（${s.stno}）｜${cls}｜海拔 ${s.height}｜對應水庫：${Array.isArray(serves)?serves.join("、"):serves||"—"}${s.watershed_relation?"｜"+s.watershed_relation:""}`);
+let stationReqSeq=0;
+const stationType=s=>s.station_class==="rain_only"?"雨量站":"綜觀氣象站";
+const stationReservoirs=s=>data.reservoirs.filter(r=>
+  pairedStations(r).some(t=>t.stno===s.stno)||s.serves_reservoirs?.includes(r.name));
+function stationTargetDate(station){
+  if(state.historyLoaded&&state.historyDate) return state.historyDate;
+  if(state.mode!=="drought_2021") return null;
+  return stationReservoirs(station).find(r=>r.min_2021_date)?.min_2021_date||"2021-05-30";
+}
+function openStation(s){
+  state.selectedStation=s;
+  cardOpen=true;
+  syncCard();
+  renderStation(s);
+}
+function stationReadings(s,w,requestedDate){
+  const range=w.total_rows>0?kv("歷史訓練資料區間",w.min_date+" ～ "+w.max_date+"，共 "+w.total_rows+" 日"):"";
+  const source=w.source==="automation"?"中央氣象署 CODiS 自動化資料庫":
+    w.source==="recovery"?"中央氣象署歷史回補檔 (recovery)":w.source;
+  const training='<footer><strong>模型訓練資料來源與涵蓋區間</strong>'+range+kv("資料來源",source||"—")+"</footer>";
+  if(!w.has_data) return "<p>此站在查詢期間沒有實測紀錄。</p>"+muted(w.message||"請嘗試其他日期。")+training;
+  const rain=n=>{
+    const days=w["rain_"+n+"d_days"];
+    return fmt(w["rain_"+n+"d"],2)+(days!=null&&days<n?"（實測 "+days+"/"+n+" 日）":"");
+  };
+  const met=value=>s.station_class==="rain_only"?"—（雨量站僅測降雨）":fmt(value,2);
+  return kv("觀測日期",w.obs_date)+((requestedDate||w.requested_date)&&!w.is_exact_date?muted("查詢當日缺測，以下為其他日期的觀測值。"):"")+
+    kv("日降雨量 (mm)",fmt(w.pp01,2))+
+    (state.mode==="drought_2021"&&w.pp01>0?muted("（註：當日若有降雨，逕流匯入與水庫蓄水率回補仍有時間遞延）"):"")+
+    kv("近 7 日累積雨量 (mm)",rain(7))+kv("近 14 日累積雨量 (mm)",rain(14))+
+    kv("日平均氣溫 (°C)",met(w.tx01))+kv("日最高氣溫 (°C)",met(w.tx02))+kv("平均相對濕度 (%)",met(w.rh01))+
+    kv("平均風速 (m/s)",met(w.wd01))+kv("測站氣壓 (hPa)",met(w.ps01))+training;
+}
+async function renderStation(s){
+  const seq=++stationReqSeq,date=stationTargetDate(s),box=el("detail");
+  const context=date?(state.historyLoaded?"歷史驗證日":"2021 百年大旱最低蓄水日")+" · "+date:
+    state.mode==="realtime"?"即時最新實測":"最新實測 · 模擬情境僅供背景基準參考";
+  const reservoirs=stationReservoirs(s);
+  box.innerHTML='<section class="weather"><button class="mini" data-station-back>← 返回</button>'+
+    heading("🌦️ 氣象測站實測明細")+"<b>"+esc(s.stname)+"（"+esc(s.stno)+"）</b> "+badge(stationType(s))+
+    (s.watershed_relation?" "+badge(s.watershed_relation):"")+
+    '<div class="weather-date">'+esc(context)+'</div><div role="status">正在載入實測資料…</div>'+
+    kv("對應水庫",reservoirs.map(r=>r.name).join("、")||"—")+kv("海拔",s.height)+
+    muted("本測站每日觀測值經延遲 1 日防洩漏處理後，作為所屬水庫 7／14 日蓄水率預測模型之氣象輸入特徵。")+"</section>";
+  box.scrollTop=0;
+  const status=box.querySelector('[role="status"]'),params=new URLSearchParams({stno:s.stno});
+  if(date) params.set("date",date);
+  let html;
+  try{
+    const res=await fetch("/api/station-weather?"+params);
+    if(res.status===401) html="登入已逾時，請重新登入後再查詢。";
+    else{
+      if(!res.ok) throw new Error();
+      const w=await res.json();
+      if(!w.ok) throw new Error();
+      html=stationReadings(s,w,date);
+    }
+  }catch{
+    html="暫時無法取得測站資料，請確認網路連線並透過儀表板伺服器開啟，或稍後再試。";
+  }
+  if(seq===stationReqSeq&&state.selectedStation===s) status.innerHTML=html;
 }
 pickables.push(...stationLayer.children);
 renderer.domElement.addEventListener("click",e=>{
@@ -1813,7 +1953,7 @@ renderer.domElement.addEventListener("click",e=>{
   while(obj&&!obj.userData.kind) obj=obj.parent;
   if(!obj) return;
   if(obj.userData.kind==="station"){
-    showStationToast(obj.userData.station);
+    openStation(obj.userData.station);
     return;
   }
   const idx=obj.userData.kind==="park"?obj.userData.index:data.parks.length+obj.userData.index;
@@ -1897,12 +2037,26 @@ el("widen").onclick=e=>{
 };
 for(const tab of el("tabs").children){
   tab.onclick=()=>{
+    state.selectedStation=null;
     state.activeTab=tab.dataset.ctab;
     for(const item of el("tabs").children) item.setAttribute("aria-selected",item===tab);
     select(state.selected);
   };
 }
 el("detail").onclick=e=>{
+  if(e.target.closest("[data-station-back]")){
+    state.selectedStation=null;
+    select(state.selected);
+    return;
+  }
+  const stationLink=e.target.closest("[data-station-stno]");
+  if(stationLink){
+    const code=stationLink.dataset.stationStno;
+    const station=data.cwa_stations.find(s=>s.stno===code)??
+      Object.values(data.paired_stations_by_reservoir).flat().find(s=>s.stno===code);
+    if(station) openStation(station);
+    return;
+  }
   const horizon=e.target.closest("[data-horizon]");
   if(horizon){
     state.mlHorizon=horizon.dataset.horizon;
@@ -2010,8 +2164,8 @@ window.addEventListener("resize",()=>{
     cardOpen=!m;
     defaultWidth();
     syncCard();
-    focusSite(cameraSite);
-  }else if(sites[cameraSite]&&!sites[cameraSite].reservoir_id) focusSite(cameraSite);
+    focusSite(cameraSite,true);
+  }else if(sites[cameraSite]&&!sites[cameraSite].reservoir_id) focusSite(cameraSite,true);
 });
 
 /* ---------------- overlay placement ---------------- */

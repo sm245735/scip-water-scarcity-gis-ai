@@ -3,7 +3,8 @@ import json
 import re
 import threading
 import unittest
-from datetime import date
+from datetime import date, timedelta
+from decimal import Decimal
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from io import StringIO
@@ -56,6 +57,79 @@ class RoutingTests(unittest.TestCase):
                 return res.status, res.headers, res.read()
             finally:
                 conn.close()
+
+    @patch.object(admin.db_bridge, "query_params_psycopg2")
+    def test_station_weather_validation(self, query):
+        path = "/api/station-weather"
+        self.assertEqual(self.get(path)[0], 401)
+        with patch.object(admin.auth_service, "can_access", return_value=False):
+            status, _, body = self.get(path, "user")
+            self.assertEqual(status, 403)
+            self.assertEqual(json.loads(body)["required_permission"], "view_dashboard")
+        for suffix in ("", "?stno=", "?stno=ABC", "?stno=ABCDEFGHIJK",
+                       "?stno=AB-CD", "?stno=ABCD%27+OR+1%3D1--",
+                       "?stno=ABCD&date=", "?stno=ABCD&date=20210228",
+                       "?stno=ABCD&date=2021-02-30"):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(self.get(path + suffix, "user")[0], 400)
+        query.assert_not_called()
+
+    @patch.object(admin.db_bridge, "query_params_psycopg2")
+    def test_station_weather_daily(self, query):
+        day = date(2021, 5, 29)
+        stats = (5, day - timedelta(days=13), day, day)
+        query.side_effect = [
+            [("stno",), ("obs_date",), ("pp01",)],
+            [stats + (day, Decimal("1.25"), Decimal("25.6"), float("nan"),
+                      80, float("inf"), 999, 0)] +
+            [stats + (day - timedelta(days=n), rain, None, None, None, None, None, 1)
+             for n, rain in [(0, 99), (2, None), (6, 0), (7, 3), (13, 4)]],
+        ]
+        status, _, body = self.get("/api/station-weather?stno=+c0d790+&date=2021-05-29", "user")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), dict(
+            ok=True, has_data=True, stno="C0D790", station_name=None, requested_date=str(day),
+            obs_date=str(day), pp01=1.25, tx01=25.6, tx02=None, rh01=80, wd01=None,
+            ps01=999, source="automation", rain_7d=1.3, rain_14d=8.3,
+            rain_7d_days=2, rain_14d_days=4, total_rows=5, min_date="2021-05-16",
+            max_date=str(day), is_exact_date=True, message="",
+        ))
+        sql, params = query.call_args.args
+        self.assertIn("UNION ALL", sql)
+        self.assertIn("ORDER BY o.priority", sql)
+        self.assertEqual(params, ("C0D790", "C0D790", str(day)))
+        for value in params:
+            self.assertNotIn(value, sql)
+
+    @patch.object(admin.db_bridge, "query_params_psycopg2")
+    def test_station_weather_empty(self, query):
+        query.side_effect = [[], [(0,) + (None,) * 11]]
+        status, _, body = self.get("/api/station-weather?stno=C2D790", "user")
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertFalse(data["has_data"])
+        self.assertEqual(data["total_rows"], 0)
+        self.assertIsNone(data["min_date"])
+        self.assertIsNone(data["max_date"])
+        self.assertNotIn("recovery.weather_daily", query.call_args.args[0])
+
+    @patch.object(admin.db_bridge, "query_params_psycopg2")
+    def test_station_weather_latest_and_missing_day(self, query):
+        day = date(2012, 1, 1)
+        path = "/api/station-weather?stno=ABCD"
+        for suffix, anchor in [("", day), ("&date=2012-01-02", day + timedelta(days=1))]:
+            query.side_effect = [[("stno",), ("obs_date",)],
+                                 [(1, day, day, anchor, day) + (None,) * 6 + (1,)]]
+            status, _, body = self.get(path + suffix, "user")
+            data = json.loads(body)
+            self.assertEqual(status, 200)
+            self.assertEqual(data["has_data"], not suffix)
+            self.assertEqual(data["obs_date"], None if suffix else str(day))
+            self.assertEqual(data["source"], None if suffix else "recovery")
+            self.assertEqual(data["total_rows"], 1)
+            self.assertIsNone(data["rain_7d"])
+            self.assertIsNone(data["rain_14d"])
+            self.assertEqual(data["rain_14d_days"], 0)
 
     def test_history_auth(self):
         path = "/api/3d-history?date=2021-05-29"
@@ -146,6 +220,16 @@ class RoutingTests(unittest.TestCase):
 
 
 class BuilderTests(unittest.TestCase):
+    def test_load_v5(self):
+        summary = {"parks": {"hsinchu": {"d7": {"base_models": {}}}}}
+        path = ROOT / "data/research/v5_watershed_only_20270101/v5_watershed_summary.json"
+        with patch.object(builder, "read_json", return_value=summary) as read:
+            self.assertEqual(builder.load_v5(), summary)
+            read.assert_called_once_with(path)
+        for error in (FileNotFoundError, ValueError):
+            with self.subTest(error=error), patch.object(builder, "read_json", side_effect=error):
+                self.assertEqual(builder.load_v5(), {})
+
     def test_department_name(self):
         for filename in ("build_map_prototype.py", "build_dashboard.py"):
             with self.subTest(filename=filename):
@@ -209,6 +293,27 @@ class BuilderTests(unittest.TestCase):
         data = json.loads(html.split('type="application/json">')[1].split("</script>")[0])
         self.assertEqual(data, snapshot)
         self.assertIn("v4_ensemble", data)
+        self.assertEqual(data["v5_watershed"], builder.clean_json(builder.load_v5()))
+        for label in ("/api/station-weather", "data-station-stno", "氣象測站實測明細", "近 7 日累積雨量",
+                      "近 14 日累積雨量", "日平均氣溫", "日最高氣溫", "平均相對濕度", "平均風速",
+                      "測站氣壓", "雨量站僅測降雨", "歷史訓練資料區間", "v5 純集水區模型",
+                      "v5 vs v4 誤差對照表", "平均最佳 RMSE 變化", "模型訓練資料來源與涵蓋區間",
+                      "v4 基準模型（含外圍測站・LSTM）", "v5 純集水區模型（僅集水區內測站・HistGBDT）",
+                      "AutoGluon 對照模型", "模型權重", "v4 預測蓄水率", "差異 Δ (pp)"):
+            self.assertIn(label, html)
+        self.assertNotIn("超強對照組", html)
+        self.assertIn("stationReadings(s,w,date)", html)
+        self.assertRegex(html, r'\(requestedDate\|\|w\.requested_date\)&&!w\.is_exact_date\?muted\("查詢當日缺測')
+        self.assertIn('state.mode==="drought_2021"&&w.pp01>0', html)
+
+        def z_index(selector):
+            rule = re.search(re.escape(selector) + r"\s*\{[^}]*?z-index:\s*(\d+)", html)
+            self.assertIsNotNone(rule, selector)
+            return int(rule.group(1))
+
+        for panel in ("#detail-card", "#hud"):
+            self.assertGreater(z_index(panel), max(z_index("#labels"), z_index(".station-lbl")))
+        self.assertIn("body:has(#detail-card:not(.collapsed)) .station-lbl{display:none}", html)
         self.assertEqual(data["cwa_forecast_7d_by_park"], {})
         self.assertNotIn("珍珠串", json.dumps(data["bulletins_by_park"], ensure_ascii=False))
         for label in ("fx-btn", "d7", "d14", "AutoGluon", "國科會科學園區每日用水統計", "科學園區用水來源水庫狀況"):
