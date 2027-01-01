@@ -1233,7 +1233,15 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   /* ---------- 資料健康總覽：紅綠燈面板（批次 3B-2 新增） ---------- */
   .health-summary-bar { margin-bottom: 16px; }
-  .health-overall { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .health-dual-track { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-bottom:16px; }
+  .health-overall { padding:16px; background:#f8fafc; border:1px solid var(--line); border-radius:12px; overflow-wrap:anywhere; }
+  .health-track-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:10px; font-weight:800; }
+  .health-track-heading .health-badge { font-size:15px; }
+  #health-filter-bar { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
+  #health-filter-bar button { padding:7px 12px; border:1px solid #cbd5e1; border-radius:999px; background:white; color:#334155; cursor:pointer; font-weight:700; }
+  #health-filter-bar button:hover { border-color:#0369a1; }
+  #health-filter-bar button.active { background:#075985; color:white; border-color:#075985; }
+  .health-filter-empty { padding:16px; background:#ecfdf5; color:#166534; border-radius:10px; }
   .health-overall-title { font-size: 13px; font-weight: 800; }
   .health-overall-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
   .health-badge {
@@ -1307,18 +1315,22 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .admin-table.health-table th:nth-child(4) { width: 35%; }
   .health-fix-cell { background: #fffbeb; }
   .health-fix-cell.is-fail { background: #fef2f2; }
-  .health-id-cell { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; color: #64748b; white-space: nowrap; }
-  /* 官方限制膠囊標籤：明確區隔「官方既有限制／舊表警告」與「系統真的壞掉」 */
-  .health-official-pill {
-    display: inline-block; margin-top: 4px; padding: 2px 8px;
-    background: #e0f2fe; color: #075985; border: 1px solid #bae6fd;
-    border-radius: 999px; font-size: 11px; line-height: 1.5;
-    white-space: nowrap; font-weight: 700;
-  }
+  .health-id-cell { font:11.5px monospace; color:#64748b; overflow-wrap:anywhere; }
+  .health-origin-pill { display:inline-block; box-sizing:border-box; max-width:100%; margin-top:4px; padding:3px 7px; border-radius:999px; font-size:11px; font-weight:700; }
+  .origin-official { background:#e0f2fe; color:#075985; }
+  .origin-automation { background:#fee2e2; color:#991b1b; }
+  .origin-review { background:#fef3c7; color:#92400e; }
   /* 單位白話說明（pp＝百分點） */
   .health-unit-note { font-size: 12.5px; color: #334155; margin-top: 6px; line-height: 1.6; }
   .health-empty { font-size: 12px; color: var(--muted); padding: 10px 0; }
   @media (max-width: 720px) {
+    .health-dual-track { grid-template-columns:minmax(0,1fr); }
+    .admin-table.health-table { min-width:0; }
+    .admin-table.health-table th, .admin-table.health-table td { white-space:normal; overflow-wrap:anywhere; padding:6px 3px; font-size:12px; }
+    .admin-table.health-table th:nth-child(1) { width:25%; }
+    .admin-table.health-table th:nth-child(4) { width:25%; }
+    .health-origin-pill { padding:3px; border-radius:8px; }
+    .health-table .health-status-chip { min-width:0; padding:2px; font-size:10px; }
     .health-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .health-dims-grid { grid-template-columns: minmax(0, 1fr); }
     .health-summary-bar { padding: 14px 13px 16px; }
@@ -2602,11 +2614,16 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <div class="offline-note" id="health-offline-note">離線預覽模式無法載入資料健康報告，請開啟 Docker 後台後再試。</div>
 
         <div class="admin-card admin-card-wide health-summary-bar" id="health-summary-bar">
-          <div class="health-overall">
-            <span class="health-badge health-skip" id="health-overall-badge">—</span>
-            <div>
-              <div class="health-overall-title" id="health-overall-title">整體健康狀態</div>
-              <div class="health-overall-sub" id="health-overall-sub">尚未載入健檢報告</div>
+          <div class="health-dual-track">
+            <div class="health-overall">
+              <div class="health-track-heading">🤖 自動化處理狀態<span class="health-badge health-skip" id="health-overall-badge">—</span></div>
+              <div class="health-overall-title" id="health-overall-title">尚未載入健檢報告</div>
+              <div class="health-overall-sub">排程抓取、入庫、品管隔離、保護區與模型一致性檢核</div>
+            </div>
+            <div class="health-overall">
+              <div class="health-track-heading">🔎 資料正確性檢核<span class="health-badge health-skip" id="health-audit-badge">—</span></div>
+              <div class="health-overall-title" id="health-audit-title">尚未載入健檢報告</div>
+              <div class="health-overall-sub">官方原始停測、上游異常隔離、真實颱風豪雨與唯讀舊表提示</div>
             </div>
           </div>
           <div class="health-kpis">
@@ -2628,6 +2645,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
         <div class="health-dims-grid" id="health-dimensions-grid"></div>
 
+        <div id="health-filter-bar" role="group" aria-label="依檢查來源篩選"></div>
         <div id="health-details-list"></div>
       </div>
     </div><!-- /.view-stage -->
@@ -6057,12 +6075,62 @@ function renderHealthSkipNote(rep, counts) {
     : '略過項代表該執行環境未啟用的選填檢查。';
   box.hidden = false;
 }
+const HEALTH_ORIGINS = {
+  automation_issue: ['origin-automation', '⚙️ 自動化／系統異常'],
+  pending_review: ['origin-review', '🔎 待人工檢核異常'],
+  official_limitation: ['origin-official', '📌 官方資料限制']
+};
+function resolveIssueOrigin(c) {
+  const status = String(c.status).toUpperCase();
+  if (status !== 'WARN' && status !== 'FAIL') return status === 'PASS' ? 'pass' : 'skip';
+  if (Object.hasOwn(HEALTH_ORIGINS, c.issue_origin)) return c.issue_origin;
+  if (c.is_official_limitation === true) return 'official_limitation';
+  // 舊報告以排程、系統一致性與保護區維度判定管線問題。
+  const dim = String(c.dimension || String(c.id).split('_')[0]).toUpperCase();
+  return ['D1', 'D6', 'D7'].includes(dim) ? 'automation_issue' : 'pending_review';
+}
+function healthRowStatus(rows) {
+  const counts = healthCountsOf(null, rows);
+  return counts.fail ? 'FAIL' : counts.warn ? 'WARN' : counts.pass ? 'PASS' : 'SKIP';
+}
+function healthGroups(rep) {
+  const groups = new Map();
+  for (const dim of Array.isArray(rep.dimensions) ? rep.dimensions : []) {
+    groups.set(String(dim.id), { ...dim, checks: [] });
+  }
+  for (const c of Array.isArray(rep.checks) ? rep.checks : []) {
+    const id = String(c.dimension || '未分類');
+    if (!groups.has(id)) groups.set(id, { id, checks: [] });
+    groups.get(id).checks.push(c);
+  }
+  for (const dim of Array.isArray(rep.dimensions) ? rep.dimensions : []) {
+    const group = groups.get(String(dim.id));
+    if (!group.checks.length && Array.isArray(dim.checks)) {
+      group.checks = dim.checks.map(c => ({ dimension: dim.id, ...c }));
+    }
+  }
+  return Array.from(groups.values()).map(d => ({ ...d, status: d.status || healthRowStatus(d.checks) }));
+}
 function renderHealthSummary(report) {
   const rep = report || {};
-  const status = String(rep.overall_status || 'SKIP').toUpperCase();
-  const m = healthMeta(status);
+  const track = rep.dual_track || {};
+  const issues = rep.checks.filter(c => resolveIssueOrigin(c) === 'automation_issue');
+  const status = String(track.automation_status || (issues.length ? healthRowStatus(issues) :
+    healthRowStatus(rep.checks) === 'SKIP' ? 'SKIP' : 'PASS')).toUpperCase();
   const badge = adminById('health-overall-badge');
-  if (badge) { badge.className = 'health-badge ' + m.cls; badge.textContent = m.label; }
+  const m = healthMeta(status);
+  badge.className = 'health-badge ' + m.cls;
+  badge.textContent = m.label;
+  const headline = status === 'SKIP' ? '尚無可判斷的檢查結果' :
+    '自動化管線' + (status === 'PASS' ? '運作正常' : '需關注') + '（' + issues.length + ' 項系統異常）';
+  healthSetText('health-overall-title', track.automation_headline || headline);
+  const pending = healthInt(track.pending_review_count ?? rep.checks.filter(c => resolveIssueOrigin(c) === 'pending_review').length);
+  const official = rep.checks.filter(c => resolveIssueOrigin(c) === 'official_limitation').length;
+  const audit = adminById('health-audit-badge');
+  audit.className = 'health-badge ' + (pending > 0 ? 'origin-review' : 'origin-official');
+  audit.textContent = pending > 0 ? '需檢核' : '0 項待檢核';
+  healthSetText('health-audit-title', track.data_audit_headline ||
+    pending + ' 項待人工檢核異常｜' + official + ' 項官方資料限制留存備查');
   const counts = healthSummaryCounts(rep);
   healthSetText('health-count-pass', healthInt(counts.pass));
   healthSetText('health-count-warn', healthInt(counts.warn));
@@ -6075,20 +6143,8 @@ function renderHealthSummary(report) {
   const dur = (rep.duration_sec === null || rep.duration_sec === undefined || !isFinite(durNum))
     ? '—' : (durNum.toFixed(2) + ' 秒');
   healthSetText('health-duration', dur);
-  const sub = adminById('health-overall-sub');
-  if (sub) {
-    sub.textContent = '共 ' + healthInt(counts.total) + ' 項檢查：PASS ' + healthInt(counts.pass) +
-      '／WARN ' + healthInt(counts.warn) + '／FAIL ' + healthInt(counts.fail) +
-      '／SKIP ' + healthInt(counts.skip);
-  }
   renderHealthWarnSummary(rep, counts);
   renderHealthSkipNote(rep, counts);
-  const title = adminById('health-overall-title');
-  if (title) {
-    title.textContent = status === 'PASS' ? '整體健康狀態：全數通過' :
-      status === 'WARN' ? '整體健康狀態：部分異常需關注' :
-      status === 'FAIL' ? '整體健康狀態：存在阻斷性異常' : '整體健康狀態：尚未取得資料';
-  }
 }
 function renderHealthDimensionCard(dim, rows) {
   const id = String(dim.id || '');
@@ -6111,12 +6167,10 @@ function renderHealthCheckTable(rows) {
     const status = String(c.status || 'SKIP').toUpperCase();
     const fixCls = status === 'FAIL' ? 'health-fix-cell is-fail' : (status === 'WARN' ? 'health-fix-cell' : '');
     const fix = c.actionable_fix ? escHtml(c.actionable_fix) : '—';
-    // 官方限制（非系統故障）膠囊標籤：後端 is_official_limitation===true 時顯示於狀態徽章下方
-    const officialPill = (c.is_official_limitation === true)
-      ? '<br><span class="health-official-pill">📌 官方限制・非系統故障</span>'
-      : '';
+    const origin = HEALTH_ORIGINS[resolveIssueOrigin(c)];
+    const pill = origin ? '<br><span class="health-origin-pill ' + escHtml(origin[0]) + '">' + escHtml(origin[1]) + '</span>' : '';
     html += '<tr>' +
-      '<td>' + healthChip(status) + officialPill + '</td>' +
+      '<td>' + healthChip(status) + pill + '</td>' +
       '<td><strong>' + escHtml(c.title || '未命名檢查') + '</strong><br><span class="health-id-cell">' + escHtml(c.id || '') + '</span></td>' +
       '<td>' + escHtml(c.summary || '—') + '</td>' +
       '<td class="' + fixCls + '">' + fix + '</td>' +
@@ -6176,48 +6230,69 @@ function renderHealthStationDetails(rep) {
     '<span class="health-dim-counts">' + (n ? n + ' 座' : '無資料') + '</span></summary>' +
     '<div class="health-details-body">' + body + '</div></details>';
 }
-function renderHealthDetailsList(rep) {
+function renderHealthFilters(rep) {
+  const bar = adminById('health-filter-bar');
+  const labels = {
+    all: '全部', automation_issue: '⚙️ 自動化異常', pending_review: '🔎 待人工檢核',
+    official_limitation: '📌 官方資料限制', pass: '✅ 通過'
+  };
+  bar.innerHTML = Object.entries(labels).map(([key, label]) => {
+    const count = key === 'all' ? rep.checks.length : rep.checks.filter(c => resolveIssueOrigin(c) === key).length;
+    return '<button type="button" data-hfilter="' + escHtml(key) + '">' + escHtml(label + ' (' + count + ')') + '</button>';
+  }).join('');
+  function selectFilter(key) {
+    bar.querySelectorAll('button').forEach(btn => {
+      const active = btn.dataset.hfilter === key;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+    renderHealthDetailsList(rep, key);
+  }
+  bar.onclick = ev => {
+    const btn = ev.target.closest('[data-hfilter]');
+    if (btn) selectFilter(btn.dataset.hfilter);
+  };
+  selectFilter('all');
+}
+function renderHealthDetailsList(rep, filter) {
   const wrap = adminById('health-details-list');
   if (!wrap) return;
-  const dims = Array.isArray(rep.dimensions) ? rep.dimensions : [];
-  const allChecks = Array.isArray(rep.checks) ? rep.checks : [];
+  const all = filter === 'all';
   let html = '';
-  if (!dims.length) {
-    html = '<div class="admin-card admin-card-wide"><p class="health-empty">報告未提供維度明細。</p></div>';
-  }
-  dims.forEach(function (dim) {
+  rep.dimensions.forEach(function (dim) {
+    const rows = all ? dim.checks : dim.checks.filter(c => resolveIssueOrigin(c) === filter);
+    if (!rows.length) return;
     const id = String(dim.id || '');
     const title = dim.title || HEALTH_DIM_TITLES[id] || id || '未命名維度';
-    const status = String(dim.status || 'SKIP').toUpperCase();
-    const rows = (Array.isArray(dim.checks) && dim.checks.length)
-      ? dim.checks : allChecks.filter(function (c) { return String(c.dimension) === id; });
-    const counts = healthCountsOf(dim, rows);
-    const open = (status === 'WARN' || status === 'FAIL') ? ' open' : '';
+    const status = healthRowStatus(rows);
+    const counts = healthCountsOf(null, rows);
+    const open = (!all || counts.warn || counts.fail) ? ' open' : '';
     html += '<details class="health-details" id="health-detail-' + escHtml(id) + '"' + open + '>' +
       '<summary><span class="health-dim-code">' + escHtml(id) + '</span>' + healthBadge(status) +
       '<span class="health-dim-title" style="margin:0">' + escHtml(title) + '</span>' +
       '<span class="health-dim-counts">' + escHtml(healthCountText(counts)) + '</span></summary>' +
       '<div class="health-details-body">' + renderHealthCheckTable(rows) + '</div></details>';
   });
-  html += renderHealthReservoirDetails(rep);
-  html += renderHealthStationDetails(rep);
+  if (!html) {
+    const message = filter === 'automation_issue' ? '✅ 目前無自動化／系統異常，排程、入庫與品管流程均運作正常！' :
+      filter === 'pending_review' ? '✅ 目前無待人工檢核異常，所有已知異常皆已分類處置！' :
+      '目前沒有符合此篩選條件的檢查項目。';
+    html = '<div role="status" class="health-filter-empty">' + escHtml(message) + '</div>';
+  }
+  if (all) html += renderHealthReservoirDetails(rep) + renderHealthStationDetails(rep);
   wrap.innerHTML = html;
 }
 function renderDataHealth(report) {
-  const rep = report || {};
+  const dimensions = healthGroups(report || {});
+  const rep = { ...report, dimensions, checks: dimensions.flatMap(d => d.checks) };
   renderHealthSummary(rep);
   const grid = adminById('health-dimensions-grid');
   if (grid) {
-    const dims = Array.isArray(rep.dimensions) ? rep.dimensions : [];
-    const checks = Array.isArray(rep.checks) ? rep.checks : [];
-    grid.innerHTML = dims.length
-      ? dims.map(function (d) {
-          const rows = (Array.isArray(d.checks) && d.checks.length) ? d.checks : checks.filter(function (c) { return String(c.dimension) === String(d.id); });
-          return renderHealthDimensionCard(d, rows);
-        }).join('')
+    grid.innerHTML = dimensions.length
+      ? dimensions.map(d => renderHealthDimensionCard(d, d.checks)).join('')
       : '<p class="health-empty">報告未提供維度資料。</p>';
   }
-  renderHealthDetailsList(rep);
+  renderHealthFilters(rep);
 }
 function renderHealthEmptyState() {
   const badge = adminById('health-overall-badge');
@@ -6234,10 +6309,14 @@ function renderHealthEmptyState() {
   if (warnBox) { warnBox.hidden = true; warnBox.textContent = ''; }
   const skipBox = adminById('health-skip-note');
   if (skipBox) { skipBox.hidden = true; skipBox.textContent = ''; }
-  const sub = adminById('health-overall-sub');
-  if (sub) sub.textContent = '尚未載入健檢報告';
-  const title = adminById('health-overall-title');
-  if (title) title.textContent = '整體健康狀態';
+  const audit = adminById('health-audit-badge');
+  audit.className = 'health-badge health-skip';
+  audit.textContent = '—';
+  healthSetText('health-overall-title', '尚未載入健檢報告');
+  healthSetText('health-audit-title', '尚未載入健檢報告');
+  const bar = adminById('health-filter-bar');
+  bar.onclick = null;
+  bar.innerHTML = '';
   const grid = adminById('health-dimensions-grid');
   if (grid) grid.innerHTML = '<p class="health-empty">尚無維度資料。</p>';
   const list = adminById('health-details-list');
@@ -6315,7 +6394,9 @@ function bindDataHealthControls() {
       const t = ev.target;
       const card = (t && t.closest) ? t.closest('[data-health-dim]') : null;
       if (!card) return;
-      const det = adminById('health-detail-' + card.getAttribute('data-health-dim'));
+      const detailId = 'health-detail-' + card.getAttribute('data-health-dim');
+      if (!adminById(detailId)) adminById('health-filter-bar').querySelector('[data-hfilter="all"]')?.click();
+      const det = adminById(detailId);
       if (!det) return;
       det.open = true;
       try { det.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) { det.scrollIntoView(); }

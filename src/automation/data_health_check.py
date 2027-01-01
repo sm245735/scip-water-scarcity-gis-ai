@@ -136,6 +136,23 @@ def check_matrix_row(row):
     return errors
 
 
+DATA_AUDIT_CHECKS = {
+    "d2_station_partial_months", "d3_reservoir_jumps", "d4_weather_auto_vs_recovery",
+    "d4_reservoir_backfill_vs_bao2", "d4_reservoir_vs_cqd_weekly",
+    "d4_reservoir_backfill_vs_public", "d5_news_duplicates", "d5_news_infra_noise",
+}
+
+
+def classify_issue_origin(check_id: str, status: str, is_official_limitation: bool) -> tuple[str, str]:
+    if status in ("PASS", "SKIP"):
+        return "none", ""
+    if is_official_limitation:
+        return "official_limitation", "官方資料限制"
+    if check_id in DATA_AUDIT_CHECKS:
+        return "pending_review", "待人工檢核異常"
+    return "automation_issue", "自動化／系統異常"
+
+
 def build_summary(checks):
     def aggregate(items):
         counts = Counter(c["status"] for c in items)
@@ -145,8 +162,23 @@ def build_summary(checks):
         items = [c for c in checks if c["dimension"] == key]
         dimensions.append(dict(id=key, title=title, status=worst(c["status"] for c in items),
                                counts=aggregate(items), checks=items))
+    automation = [c for c in checks if c.get("issue_origin") == "automation_issue"]
+    pending = [c for c in checks if c.get("issue_origin") == "pending_review"]
+    official = [c for c in checks if c.get("issue_origin") == "official_limitation"]
+    automation_status = worst(["PASS"] + [c["status"] for c in automation])
+    audit_status = "WARN" if pending or official else "PASS"
+    if any(c["status"] == "FAIL" for c in pending):
+        audit_status = "FAIL"
+    dual_track = dict(
+        automation_status=automation_status, automation_issue_count=len(automation),
+        pending_review_count=len(pending), official_limitation_count=len(official),
+        data_audit_status=audit_status,
+        automation_headline=("自動化管線運作正常（0 項系統異常）" if automation_status == "PASS"
+                             else f"發現 {len(automation)} 項自動化／系統異常，請優先處理"),
+        data_audit_headline=f"{len(pending)} 項待人工檢核異常｜{len(official)} 項官方資料限制留存備查",
+    )
     return dict(overall_status=worst(["PASS"] + [c["status"] for c in checks]),
-                counts=aggregate(checks), dimensions=dimensions, checks=checks)
+                counts=aggregate(checks), dimensions=dimensions, checks=checks, dual_track=dual_track)
 
 
 class Audit:
@@ -424,23 +456,53 @@ def d3_reservoir_bounds(a):
                  quarantined_violations=isolated, official_nulls=official), rows)
 
 
+VERIFIED_HYDRO_JUMPS = {
+    (39, "2014-07-24"),  # 麥德姆颱風
+    (39, "2015-05-25"),  # 梅雨鋒面豪雨
+    (30, "2015-08-09"),  # 蘇迪勒颱風
+    (39, "2015-08-09"),  # 蘇迪勒颱風
+    (30, "2017-06-03"),  # 0602 豪雨
+    (39, "2017-06-03"),  # 0602 豪雨
+    (12, "2017-06-04"),  # 0602 豪雨
+    (39, "2017-06-04"),  # 0602 豪雨
+    (39, "2024-07-25"),  # 凱米颱風
+    (39, "2024-07-26"),  # 凱米颱風
+    (22, "2026-01-16"),  # 寶山上坪堰越域引水
+}
+
+
 @check("相鄰日蓄水率跳動", "比對跳動日期的降雨、入流與原始觀測時間。")
 def d3_reservoir_jumps(a):
-    rows = query(f"""SELECT src,id,count(*) AS pairs,
-        count(*) FILTER(WHERE abs(rate-prev)>CASE WHEN id=23 THEN 10 ELSE 15 END) AS jumps,
-        max(abs(rate-prev)) AS max_pp FROM (
+    threshold = "abs(rate-prev)>CASE WHEN id=23 THEN 10 ELSE 15 END"
+    pairs = f"""FROM (
           SELECT *,lag(d) OVER w AS prev_date,lag(rate) OVER w AS prev FROM (
             SELECT 'wra' AS src,reservoir_id AS id,obs_date AS d,storage_rate_pct AS rate FROM {WRA}
             WHERE storage_rate_pct BETWEEN 0 AND 100
               AND COALESCE(qc_flag, '') NOT IN ('negative', 'over_100', 'missing', 'suspect_jump', 'zero_check')
             UNION ALL SELECT 'bao2',23,obs_date,storage_rate FROM {BAO} WHERE storage_rate BETWEEN 0 AND 100
           ) u WINDOW w AS (PARTITION BY src,id ORDER BY d)
-        ) t WHERE d-prev_date=1 AND rate IS NOT NULL AND prev IS NOT NULL GROUP BY src,id""")
+        ) t WHERE d-prev_date=1 AND rate IS NOT NULL AND prev IS NOT NULL"""
+    rows = query(f"""SELECT src,id,count(*) AS pairs,
+        count(*) FILTER(WHERE {threshold}) AS jumps,
+        max(abs(rate-prev)) AS max_pp {pairs} GROUP BY src,id""")
     n = sum(r["jumps"] for r in rows)
     q = query(f"SELECT count(*) AS quarantined_suspect_jumps FROM {WRA} WHERE qc_flag='suspect_jump'")[0]["quarantined_suspect_jumps"]
+    verified = 0
+    unverified = []
+    if n > 0:
+        events = query(f"SELECT id AS reservoir_id,d AS obs_date {pairs} AND {threshold} ORDER BY d,id")
+        for event in events:
+            if not event.get("obs_date") or event.get("reservoir_id") is None:
+                continue
+            if (int(event["reservoir_id"]), str(event["obs_date"])) in VERIFIED_HYDRO_JUMPS:
+                verified += 1
+            else:
+                unverified.append(event)
     return ("WARN" if n else "PASS",
-            f"已隔離單日誤植 {q} 筆；剩餘有效跳動 {n} 次（多屬颱風、梅雨豪雨或越域引水之真實水文變化）",
-            dict(jumps=n, quarantined_suspect_jumps=q), rows)
+            f"已隔離單日誤植 {q} 筆；剩餘有效跳動 {n} 次，已查證真實水文事件 {verified} 次",
+            dict(jumps=n, quarantined_suspect_jumps=q, verified_hydro_jumps=verified,
+                 unverified_jumps=len(unverified)),
+            dict(rows=rows, unverified_jump_events=unverified))
 
 
 def weather_counts(a, sentinel):
@@ -727,18 +789,24 @@ def make_check(fn, title, fix, status, summary, metrics, details, is_official_li
             is_official_limitation = True
             fix = "非自動化故障：上述皆為水利署上游原始異常，已貼 qc_flag 隔離且保留原值，模型與統計層會自動排除。"
         elif fn is d3_reservoir_jumps:
-            is_official_limitation = True
-            fix = "已逐筆查核（如蘇迪勒、0602 豪雨、凱米颱風及寶山越域引水），屬真實水文事件刻意保留；不予平滑或竄改原值。"
+            unknown = metrics.get("unverified_jumps", 0)
+            is_official_limitation = unknown == 0
+            if unknown:
+                summary += f"；新出現的未查證暴跳 {unknown} 次，需人工檢核"
+                fix = "請依 unverified_jump_events 的水庫編號與日期，人工檢核新出現的未查證暴跳，比對原始觀測、降雨與調度紀錄。"
+            else:
+                fix = "已查證的颱風、豪雨及越域引水事件保留原值，不予平滑。"
         elif fn is d4_reservoir_vs_cqd_weekly:
             is_official_limitation = True
             fix = "非資料錯位：兩表有效容量分母一致（3,147–3,384 萬 m³），差異全屬 WRA 偏低 2.09–2.88 百分點 (pp)，源自降雨或調度日之觀測時點差異；保留原文獻口徑註記即可。"
         elif fn is d4_reservoir_backfill_vs_public:
             is_official_limitation = True
             fix = "請勿誤用唯讀舊表 public.reservoir_daily：該表含已知 2016–2017 日期錯位與 2021-01-22 異常，依紅線保留供稽核不修改；正式系統與模型一律改用 automation.wra_reservoir_official_backfill。"
+    origin, label = classify_issue_origin(fn.__name__, status, is_official_limitation)
     return dict(id=fn.__name__, dimension=dimension, dimension_title=DIMENSIONS[dimension],
                 title=title, status=status, severity={"FAIL": "critical", "WARN": "warning"}.get(status, "info"),
                 summary=summary, metrics=metrics, actionable_fix=fix, details=details,
-                is_official_limitation=is_official_limitation)
+                is_official_limitation=is_official_limitation, issue_origin=origin, issue_origin_label=label)
 
 
 def run_audit(skip_gis=False, api=None):

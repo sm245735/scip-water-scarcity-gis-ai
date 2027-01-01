@@ -257,6 +257,7 @@ class BoundsRuleTests(unittest.TestCase):
         self.assertEqual(status, "WARN")
         self.assertEqual(metrics["jumps"], 1)
         self.assertEqual(metrics["quarantined_suspect_jumps"], 8)
+        self.assertEqual(metrics["unverified_jumps"], 0)
 
     def test_reservoir_jumps_pass_when_no_jump(self):
         def fake_query(sql):
@@ -723,6 +724,70 @@ class AdminDataHealthTests(unittest.TestCase):
         payload = json.loads(body)
         self.assertFalse(payload["ok"])
         self.assertIn("message", payload)
+
+
+class DualTrackTests(unittest.TestCase):
+    def test_issue_origins(self):
+        classify = dhc.classify_issue_origin
+        for status in ("PASS", "SKIP"):
+            self.assertEqual(classify("d3_reservoir_jumps", status, True), ("none", ""))
+        self.assertEqual(classify("d3_reservoir_jumps", "WARN", True),
+                         ("official_limitation", "官方資料限制"))
+        for name in ("d2_station_partial_months", "d3_reservoir_jumps", "d4_weather_auto_vs_recovery",
+                     "d4_reservoir_backfill_vs_bao2", "d4_reservoir_vs_cqd_weekly",
+                     "d4_reservoir_backfill_vs_public", "d5_news_duplicates", "d5_news_infra_noise"):
+            self.assertEqual(classify(name, "FAIL", False), ("pending_review", "待人工檢核異常"))
+        for name in ("d2_station_monthly_gaps", "d3_reservoir_bounds", "d5_news_timestamps"):
+            self.assertEqual(classify(name, "WARN", False), ("automation_issue", "自動化／系統異常"))
+
+    def test_official_only(self):
+        check = dict(dimension="D3", status="WARN", issue_origin="official_limitation")
+        report = dhc.build_summary([check])
+        self.assertEqual(report["overall_status"], "WARN")
+        self.assertEqual(report["dual_track"], dict(
+            automation_status="PASS", automation_issue_count=0, pending_review_count=0,
+            official_limitation_count=1, data_audit_status="WARN",
+            automation_headline="自動化管線運作正常（0 項系統異常）",
+            data_audit_headline="0 項待人工檢核異常｜1 項官方資料限制留存備查"))
+
+    def test_independent_statuses(self):
+        for status, audit in (("WARN", "FAIL"), ("FAIL", "WARN")):
+            system = dict(dimension="D1", status=status, issue_origin="automation_issue")
+            pending = dict(dimension="D4", status=audit, issue_origin="pending_review")
+            self.assertEqual(dhc.build_summary([system])["dual_track"]["data_audit_status"], "PASS")
+            track = dhc.build_summary([system, pending])["dual_track"]
+            self.assertEqual(track["automation_status"], status)
+            self.assertEqual(track["data_audit_status"], audit)
+            self.assertEqual(track["automation_issue_count"], 1)
+            self.assertEqual(track["pending_review_count"], 1)
+            self.assertEqual(track["automation_headline"], "發現 1 項自動化／系統異常，請優先處理")
+            self.assertEqual(track["data_audit_headline"], "1 項待人工檢核異常｜0 項官方資料限制留存備查")
+
+    def jump_check(self, events):
+        results = [[dict(jumps=len(events) or 1)], [dict(quarantined_suspect_jumps=8)], events]
+        with patch.object(dhc, "query", side_effect=results):
+            return dhc.make_check(dhc.d3_reservoir_jumps, "", "", *dhc.d3_reservoir_jumps(_fake_audit()))
+
+    def test_known_jumps_and_empty_details(self):
+        events = [dict(reservoir_id=i, obs_date=d) for i, d in dhc.VERIFIED_HYDRO_JUMPS]
+        for rows, count in ((events, 11), ([], 0)):
+            check = self.jump_check(rows)
+            self.assertEqual(check["metrics"]["verified_hydro_jumps"], count)
+            self.assertEqual(check["metrics"]["unverified_jumps"], 0)
+            self.assertTrue(check["is_official_limitation"])
+            self.assertEqual(check["issue_origin"], "official_limitation")
+
+    def test_new_jump_requires_review_even_with_known_jump(self):
+        new = dict(reservoir_id=23, obs_date="2027-01-05")
+        check = self.jump_check([dict(reservoir_id=39, obs_date="2024-07-25"), new])
+        self.assertEqual(check["metrics"]["verified_hydro_jumps"], 1)
+        self.assertEqual(check["metrics"]["unverified_jumps"], 1)
+        self.assertEqual(check["details"]["unverified_jump_events"], [new])
+        self.assertFalse(check["is_official_limitation"])
+        self.assertEqual(check["issue_origin"], "pending_review")
+        self.assertEqual(check["issue_origin_label"], "待人工檢核異常")
+        self.assertIn("未查證暴跳", check["summary"])
+        self.assertIn("人工檢核", check["actionable_fix"])
 
 
 if __name__ == "__main__":
